@@ -67,7 +67,8 @@ query_engine = FalkorGraphQueryEngine(
     port=6379,
 )
 
-# Ingest documents into the knowledge graph
+# Ingest documents into the knowledge graph. init_db() builds a new graph only:
+# on later runs, call query_engine.connect_db() instead to reopen it.
 query_engine.init_db(input_doc=input_documents)
 
 # A GraphRAG agent answers from the graph, so it takes no LLM configuration:
@@ -169,14 +170,14 @@ from autogen.agentchat.contrib.graph_rag.falkor_graph_query_engine import (
 
 # Configure query engine with custom settings
 query_engine = FalkorGraphQueryEngine(
-    name="custom_graph",
+    name="company_knowledge",
     host=os.getenv("FALKORDB_HOST", "localhost"),
     port=int(os.getenv("FALKORDB_PORT", 6379)),
     username=os.getenv("FALKORDB_USERNAME"),
     password=os.getenv("FALKORDB_PASSWORD"),
 )
 
-# Reconnect to a graph that init_db() built earlier (loads its stored ontology)
+# Reopen the graph the quick start built (loads its stored ontology)
 query_engine.connect_db()
 
 # query() takes a natural-language question; the SDK generates the Cypher
