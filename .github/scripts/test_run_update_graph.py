@@ -38,7 +38,7 @@ class RunTests(unittest.TestCase):
         calls = []
 
         def fake(method, path, payload=None):
-            calls.append((method, path))
+            calls.append((method, path, payload))
             return answers[len(calls) - 1]
 
         out = io.StringIO()
@@ -53,9 +53,29 @@ class RunTests(unittest.TestCase):
             resp(200, {"status": "complete", "phase": "done", "result": OK}),
         )
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0], ("POST", "/api/admin/update-graph?wait=false"))
+        self.assertEqual(calls[0], ("POST", "/api/admin/update-graph?wait=false", PAYLOAD))
         self.assertEqual(calls[1][1], "/api/admin/update-graph/jobs/j1")
         self.assertIn("Published docs_v2", out)
+
+    def test_a_status_the_server_does_not_end_with_keeps_polling(self):
+        code, _, _ = self.run_with(
+            resp(202, {"job_id": "j1"}),
+            resp(200, {"status": "queued", "phase": "queued"}),
+            resp(200, {"status": "complete", "phase": "done", "result": OK}),
+        )
+        self.assertEqual(code, 0)
+
+    def test_the_run_stops_at_its_deadline(self):
+        with mock.patch.object(rug, "TOTAL_SECONDS", 0):
+            code, calls, out = self.run_with(resp(202, {"job_id": "j1"}))
+        self.assertEqual(code, 1)
+        self.assertIn("deadline", out)
+
+    def test_a_busy_graph_is_not_retried_past_the_deadline(self):
+        with mock.patch.object(rug, "TOTAL_SECONDS", 0), \
+             mock.patch.object(rug, "BUSY_RETRY_SECONDS", 60):
+            code, calls, _ = self.run_with(resp(409, {"detail": "busy"}))
+        self.assertEqual((code, len(calls)), (1, 1))
 
     def test_a_failed_job_fails_the_run(self):
         code, _, out = self.run_with(
@@ -83,6 +103,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_busy_graph_is_retried_with_a_fresh_diff(self):
+        fresh = {**PAYLOAD, "head_sha": "h2"}
+        rug.build_payload.side_effect = [PAYLOAD, fresh]
         code, calls, _ = self.run_with(
             resp(409, {"detail": "an update for this graph is already running"}),
             resp(202, {"job_id": "j2"}),
@@ -91,6 +113,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(rug.choose_base.call_count, 2)  # diff rebuilt after the wait
         self.assertEqual([c[0] for c in calls], ["POST", "POST", "GET"])
+        self.assertEqual([c[2] for c in calls[:2]], [PAYLOAD, fresh])  # the rebuilt diff is sent
 
     def test_a_replayed_publish_answers_200_straight_away(self):
         code, calls, _ = self.run_with(resp(200, {**OK, "replayed": True}))

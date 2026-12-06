@@ -35,14 +35,17 @@ import urllib.request
 
 import build_diff_payload as bdp
 
-# How often to ask for the job's status, and how long to wait for it in all.
-# A 190-file diff once took 2h23m; the workflow's own timeout sits above this.
+# How often to ask for the job's status.
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "30"))
-MAX_WAIT_SECONDS = int(os.environ.get("MAX_WAIT_SECONDS", str(4 * 3600)))
+# One deadline for the whole run, busy waits and polling together. A 190-file
+# diff once took 2h23m. Keep this below the workflow's timeout-minutes (270),
+# so the script reports a timeout itself instead of Actions killing it.
+TOTAL_SECONDS = int(os.environ.get("TOTAL_SECONDS", str(255 * 60)))
 # A 409 means another update for this graph holds the lease. Its result moves
 # the base this diff should start from, so wait, then rebuild the diff.
 BUSY_RETRY_SECONDS = int(os.environ.get("BUSY_RETRY_SECONDS", "60"))
-BUSY_MAX_SECONDS = int(os.environ.get("BUSY_MAX_SECONDS", str(4 * 3600)))
+# The job statuses the server ends a run with; anything else is still going.
+TERMINAL_STATUSES = ("complete", "failed")
 # Polls that fail at the network or the proxy (a 502 while the server is busy)
 # are retried; this many in a row means the server is really gone.
 MAX_POLL_ERRORS = int(os.environ.get("MAX_POLL_ERRORS", "10"))
@@ -153,9 +156,8 @@ def build_payload(graph_id: str, base: str, head: str) -> dict | None:
     }
 
 
-def wait_for_job(job_id: str) -> dict | None:
-    """Poll the job until it stops running. None when it never finished."""
-    deadline = time.monotonic() + MAX_WAIT_SECONDS
+def wait_for_job(job_id: str, deadline: float) -> dict | None:
+    """Poll the job until it completes or fails. None when it never finished."""
     errors, phase = 0, None
     while time.monotonic() < deadline:
         r = _request("GET", f"/api/admin/update-graph/jobs/{urllib.parse.quote(job_id)}")
@@ -164,7 +166,7 @@ def wait_for_job(job_id: str) -> dict | None:
             if r.body.get("phase") != phase:
                 phase = r.body.get("phase")
                 print(f"Job {job_id}: {r.body.get('status')} ({phase})", flush=True)
-            if r.body.get("status") != "running":
+            if r.body.get("status") in TERMINAL_STATUSES:
                 return r.body
         elif r.status == 404:
             print(f"::error::Job {job_id} is unknown to the server: {r.text}")
@@ -176,7 +178,8 @@ def wait_for_job(job_id: str) -> dict | None:
             if errors >= MAX_POLL_ERRORS:
                 return None
         time.sleep(POLL_SECONDS)
-    print(f"::error::Job {job_id} still running after {MAX_WAIT_SECONDS}s")
+    print(f"::error::Job {job_id} had not finished when the run's "
+          f"{TOTAL_SECONDS}s deadline passed; it may still publish on the server")
     return None
 
 
@@ -200,7 +203,7 @@ def report(result: dict | None) -> int:
 def main() -> int:
     graph_id = os.environ.get("GRAPH_ID", "docs_benchmark")
     before, head = os.environ["BEFORE_SHA"], os.environ["HEAD_SHA"]
-    busy_deadline = time.monotonic() + BUSY_MAX_SECONDS
+    deadline = time.monotonic() + TOTAL_SECONDS
 
     while True:
         try:
@@ -220,7 +223,7 @@ def main() -> int:
             job_id = r.body["job_id"]
             print(f"Started job {job_id}" + (" (attached to a run in flight)"
                                              if r.body.get("attached") else ""))
-            job = wait_for_job(job_id)
+            job = wait_for_job(job_id, deadline)
             if job is None:
                 return 1
             if job.get("status") == "failed":
@@ -228,7 +231,7 @@ def main() -> int:
                       f"{job.get('error')}")
                 return 1
             return report(job.get("result"))
-        if r.status == 409 and time.monotonic() < busy_deadline:
+        if r.status == 409 and time.monotonic() + BUSY_RETRY_SECONDS < deadline:
             print(f"::notice::Another update holds the graph; retrying in "
                   f"{BUSY_RETRY_SECONDS}s. {r.body.get('detail', '')}")
             time.sleep(BUSY_RETRY_SECONDS)
