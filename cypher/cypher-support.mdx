@@ -96,7 +96,7 @@ The currently-supported functions are listed in [the Functions documentation](/c
   **Unsupported:**
 
 - Temporal arithmetic functions
-- User-defined functions
+- Defining functions in Cypher. Write [user-defined functions](/udfs) in JavaScript and load them with `GRAPH.UDF LOAD` instead.
 
 ## Operators
 
@@ -156,7 +156,9 @@ and is described in their documentation.
     The `=~` operator is not supported in v4.x. FalkorDB 6.x accepts it, but it currently matches the pattern anywhere in the string, not the whole string. Use `string.matchRegEx` for queries that must run on both versions. For plain prefix, suffix or substring checks, `STARTS WITH`, `ENDS WITH` and `CONTAINS` are simpler.
   </Accordion>
   <Accordion title="Does FalkorDB support user-defined functions?">
-    Yes. FalkorDB supports user-defined functions through the **Flex UDF library**, which provides functions for text manipulation, collections, date/time, JSON, maps, bitwise operations, and similarity. See the [UDFs documentation](/udfs) for the full list of available functions.
+    Yes. Write UDFs in JavaScript, load them with `GRAPH.UDF LOAD <library> <script>`, and call them as `<library>.<function>(...)` in Cypher. Defining functions in Cypher itself is not supported. See the [UDFs documentation](/udfs).
+
+    The open source [FLEX library](/udfs/flex) is a ready-made UDF package with functions for text, collections, date/time, JSON, maps, bitwise operations, and similarity. Load it into your instance as a UDF library before use.
   </Accordion>
   <Accordion title="How do I use query parameters?">
     Use the CYPHER prefix: `CYPHER name='Alice' MATCH (n {name: $name}) RETURN n`. Each FalkorDB client library also provides its own method for passing parameters.

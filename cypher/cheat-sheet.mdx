@@ -680,8 +680,8 @@ Full reference: [Known limitations](/cypher/known-limitations).
     as vector indexes, full-text search, and built-in graph algorithms. Neo4j-only features
     such as label expressions are not available, and the OpenCypher regex operator `=~` is
     unsupported in v4.x (6.x accepts it with substring semantics). Use `string.matchRegEx()`,
-    `STARTS WITH`, `ENDS WITH`, or `CONTAINS` instead. FalkorDB supports user-defined functions through the
-    [Flex UDF library](/udfs).
+    `STARTS WITH`, `ENDS WITH`, or `CONTAINS` instead. FalkorDB supports JavaScript
+    [user-defined functions](/udfs) loaded with `GRAPH.UDF LOAD`, including the [FLEX library](/udfs/flex).
     The named temporal arithmetic *functions* are also missing, though the `+` and `-`
     operators do work on temporal values. See [Cypher coverage](/cypher/cypher-support).
   </Accordion>
