@@ -149,9 +149,11 @@ and is described in their documentation.
 
     ```cypher
     MATCH (n:User)
-    WHERE size(string.matchRegEx(n.email, '.*@acme\\.com')) > 0
+    WHERE size(string.matchRegEx(n.email, '@acme\\.com$')) > 0
     RETURN n.email
     ```
+
+    `string.matchRegEx` finds matches anywhere in the string, so anchor the pattern with `^` and `$` when the whole value must match.
 
     The `=~` operator is not supported in v4.x. FalkorDB 6.x accepts it, but it currently matches the pattern anywhere in the string, not the whole string. Use `string.matchRegEx` for queries that must run on both versions. For plain prefix, suffix or substring checks, `STARTS WITH`, `ENDS WITH` and `CONTAINS` are simpler.
   </Accordion>
