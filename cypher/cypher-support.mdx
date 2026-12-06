@@ -107,10 +107,11 @@ The currently-supported functions are listed in [the mathematical operators docu
 ### String operators
 
 + String operators (STARTS WITH, ENDS WITH, CONTAINS) are supported.
++ Regular expressions are supported through the `string.matchRegEx` and `string.replaceRegEx` [functions](/cypher/functions#string-functions).
 
-  **Unsupported:**
+  **Partially supported:**
 
-- Regex operator
+- Regex operator (`=~`): not supported in v4.x. FalkorDB 6.x accepts it, but it currently matches the pattern anywhere in the string instead of requiring the whole string to match as openCypher specifies.
 
 ### Boolean operators
 
@@ -144,7 +145,15 @@ and is described in their documentation.
     FalkorDB is based on the **OpenCypher Query Language Reference version 9**, available at opencypher.org. It implements a growing subset of the specification with proprietary extensions.
   </Accordion>
   <Accordion title="Does FalkorDB support regular expressions?">
-    No. The regex operator is not currently supported. Use the string operators `STARTS WITH`, `ENDS WITH`, and `CONTAINS` for pattern matching on strings.
+    Yes, through functions. `string.matchRegEx(str, regex)` returns the matches of a regular expression, and `string.replaceRegEx(str, regex, replacement)` replaces them. Both work in v4.x and 6.x. For example, to filter on a pattern:
+
+    ```cypher
+    MATCH (n:User)
+    WHERE size(string.matchRegEx(n.email, '.*@acme\\.com')) > 0
+    RETURN n.email
+    ```
+
+    The `=~` operator is not supported in v4.x. FalkorDB 6.x accepts it, but it currently matches the pattern anywhere in the string, not the whole string. Use `string.matchRegEx` for queries that must run on both versions. For plain prefix, suffix or substring checks, `STARTS WITH`, `ENDS WITH` and `CONTAINS` are simpler.
   </Accordion>
   <Accordion title="Does FalkorDB support user-defined functions?">
     Yes. FalkorDB supports user-defined functions through the **Flex UDF library**, which provides functions for text manipulation, collections, date/time, JSON, maps, bitwise operations, and similarity. See the [UDFs documentation](/udfs) for the full list of available functions.
