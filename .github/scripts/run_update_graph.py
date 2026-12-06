@@ -46,6 +46,8 @@ BUSY_MAX_SECONDS = int(os.environ.get("BUSY_MAX_SECONDS", str(4 * 3600)))
 # Polls that fail at the network or the proxy (a 502 while the server is busy)
 # are retried; this many in a row means the server is really gone.
 MAX_POLL_ERRORS = int(os.environ.get("MAX_POLL_ERRORS", "10"))
+# Reads of the published commit get the same patience before the run gives up.
+STATE_ATTEMPTS = int(os.environ.get("STATE_ATTEMPTS", "5"))
 REQUEST_TIMEOUT = 120
 
 
@@ -88,22 +90,49 @@ def _is_ancestor(sha: str, head: str) -> bool:
     ).returncode == 0
 
 
-def choose_base(graph_id: str, before: str, head: str) -> str:
-    """The commit the live graph holds, else the push event's ``before``."""
+class StateUnreadable(Exception):
+    """The published commit could not be read, so no safe diff base is known."""
+
+
+def _read_state(graph_id: str) -> HttpResult:
+    """GET the publish state, retrying network and server errors."""
     q = urllib.parse.urlencode({"graph_id": graph_id})
-    state = _request("GET", f"/api/admin/update-graph/state?{q}")
-    published = state.body.get("last_ingested_sha") if state.status == 200 else None
-    if published and _is_ancestor(published, head):
+    for attempt in range(1, STATE_ATTEMPTS + 1):
+        state = _request("GET", f"/api/admin/update-graph/state?{q}")
+        if state.status and state.status < 500:
+            return state
+        print(f"::warning::Reading the published commit failed "
+              f"(HTTP {state.status or 'error'}, attempt {attempt}/{STATE_ATTEMPTS})")
+        if attempt < STATE_ATTEMPTS:
+            time.sleep(POLL_SECONDS)
+    return state
+
+
+def choose_base(graph_id: str, before: str, head: str) -> str:
+    """The commit the live graph holds, else the push event's ``before``.
+
+    ``before`` is only safe when the server says nothing was published by
+    commit yet. After a failed run ``before`` is ahead of what the graph holds,
+    so guessing it when the state cannot be read would leave that run's files
+    out, and a successful publish would then move the checkpoint past them for
+    good. An unreadable state therefore fails the run instead.
+    """
+    state = _read_state(graph_id)
+    if state.status != 200:
+        raise StateUnreadable(
+            f"could not read the published commit (HTTP {state.status or 'error'}): "
+            f"{state.text}"
+        )
+    published = state.body.get("last_ingested_sha")
+    if not published:
+        return before
+    if _is_ancestor(published, head):
         if published != before:
             print(f"::notice::Diffing from the published commit {published[:12]} "
                   f"instead of the push's before {before[:12]}")
         return published
-    if state.status != 200:
-        print(f"::warning::Could not read the published commit "
-              f"(HTTP {state.status or 'error'}); diffing from the push's before")
-    elif published:
-        print(f"::warning::Published commit {published[:12]} is not in main's "
-              f"history; diffing from the push's before")
+    print(f"::warning::Published commit {published[:12]} is not in main's "
+          f"history; diffing from the push's before")
     return before
 
 
@@ -174,7 +203,11 @@ def main() -> int:
     busy_deadline = time.monotonic() + BUSY_MAX_SECONDS
 
     while True:
-        base = choose_base(graph_id, before, head)
+        try:
+            base = choose_base(graph_id, before, head)
+        except StateUnreadable as exc:
+            print(f"::error::{exc}")
+            return 1
         payload = build_payload(graph_id, base, head)
         if payload is None:
             print("::notice::No .mdx changes since the published commit; nothing to do.")

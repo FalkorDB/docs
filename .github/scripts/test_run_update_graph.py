@@ -9,7 +9,7 @@ import io
 import os
 import unittest
 from contextlib import redirect_stdout
-from unittest import mock
+import unittest.mock as mock
 
 import run_update_graph as rug
 
@@ -108,6 +108,13 @@ class RunTests(unittest.TestCase):
         code, calls, _ = self.run_with(resp(400, {"detail": "bad path"}, "bad path"))
         self.assertEqual((code, len(calls)), (1, 1))
 
+    def test_an_unreadable_state_fails_the_run_before_posting(self):
+        with mock.patch.object(rug, "choose_base",
+                               side_effect=rug.StateUnreadable("HTTP 503")):
+            code, calls, out = self.run_with()
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("HTTP 503", out)
+
     def test_no_mdx_change_skips_the_call(self):
         with mock.patch.object(rug, "build_payload", return_value=None):
             code, calls, _ = self.run_with()
@@ -122,10 +129,25 @@ class BaseTests(unittest.TestCase):
              redirect_stdout(io.StringIO()):
             self.assertEqual(rug.choose_base("g", "b", "h"), "p")
 
-    def test_falls_back_to_before_when_state_is_unreadable(self):
+    def test_an_unreadable_state_fails_instead_of_guessing(self):
         with mock.patch.object(rug, "_request", return_value=resp(503)), \
+             mock.patch.object(rug.time, "sleep"), redirect_stdout(io.StringIO()):
+            with self.assertRaises(rug.StateUnreadable):
+                rug.choose_base("g", "b", "h")
+
+    def test_a_brief_state_error_is_retried(self):
+        answers = [resp(502), resp(0), resp(200, {"last_ingested_sha": "p"})]
+        with mock.patch.object(rug, "_request", side_effect=answers), \
+             mock.patch.object(rug, "_is_ancestor", return_value=True), \
+             mock.patch.object(rug.time, "sleep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(rug.choose_base("g", "b", "h"), "p")
+
+    def test_an_unknown_graph_is_not_retried(self):
+        with mock.patch.object(rug, "_request", return_value=resp(404)) as req, \
              redirect_stdout(io.StringIO()):
-            self.assertEqual(rug.choose_base("g", "b", "h"), "b")
+            with self.assertRaises(rug.StateUnreadable):
+                rug.choose_base("g", "b", "h")
+        self.assertEqual(req.call_count, 1)
 
     def test_falls_back_to_before_when_nothing_was_published(self):
         with mock.patch.object(rug, "_request",
