@@ -1,0 +1,99 @@
+---
+title: "Deploy high-availability FalkorDB with Redis Sentinel on Kubernetes"
+sidebarTitle: "Sentinel"
+description: "Create a replicated FalkorDB deployment with Redis Sentinel high availability."
+icon: "shield"
+---
+
+## When to use this
+
+Use Sentinel when the deployment should support failover from one FalkorDB replica to another.
+
+The Admin UI maps this flow to:
+
+- `spec.topology: replication`
+- `spec.replicas` from the FalkorDB replica count
+- `spec.sentinel.enabled: true`
+- `spec.sentinel.replicas` from the Sentinel node count
+
+## Create from Admin UI
+
+1. Open **Deployments** > **Create Deployment**.
+2. Choose **Standalone**.
+3. Choose **QA** or **Prod** to start from a Sentinel-enabled template, or choose **Full Setup** and enable Sentinel manually.
+4. In **FalkorDB**, set the FalkorDB replica count. Prod requires at least `2`.
+5. In **Sentinel**, enable Sentinel and set an odd number of Sentinel replicas. The UI defaults to `3`.
+6. Configure Sentinel CPU, memory, storage, and optional node affinity.
+7. Optionally add a Sentinel service in **Networking**, or set an external domain for stable per-pod DNS names outside the cluster — see [Networking](/enterprise/databases/networking).
+8. Complete auth, TLS, backup, parameters, and review.
+
+## Template defaults
+
+| Template | FalkorDB replicas | Sentinel | Sentinel replicas | Backup | Writes without a replica |
+| --- | --- | --- | --- | --- | --- |
+| Dev | `1` | disabled | n/a | disabled | n/a |
+| QA | `2` | enabled | `3` | disabled | accepted |
+| Prod | at least `2` | required | odd, at least `3` | enabled | refused |
+
+Replication is asynchronous. When a primary restarts before Sentinel fails it
+over, it accepts writes, and the failover that follows discards them even
+though clients were told they succeeded. The Prod template prevents that by
+setting two parameters:
+
+- `min-replicas-to-write 1`
+- `min-replicas-max-lag 10`
+
+With them, the primary refuses writes with a `NOREPLICAS` error while no
+replica has acknowledged replication in the last 10 seconds. A restarted
+primary then refuses writes until a replica reconnects to it, instead of
+accepting writes a failover could discard, and your client can retry the
+refused writes. Replication is still asynchronous: a primary that fails right
+after acknowledging a write can lose it before a replica receives it. The
+settings narrow that window; they don't close it. They are applied once the
+new deployment is running, so for its first minutes the primary accepts
+writes without them. The cost is
+availability: writes pause while the only replica is down or catching up,
+10 to 70 seconds when a pod is replaced in our tests. Change or remove
+them on the deployment's **Parameters** tab.
+
+## Switchover
+
+On the **Pods** tab, **Switchover** on a replica makes it the primary. The Admin
+Server submits a KubeBlocks `Switchover` operation, and the addon raises that
+replica's priority and asks Sentinel to fail over to it. The CLI does the same:
+
+```bash
+falkordb-admin operations switchover <deployment> --namespace <namespace> --instanceName <primary-pod> --candidateName <replica-pod>
+```
+
+<Warning>
+  A switchover doesn't pause writes or wait for the replica to catch up before
+  it promotes it. Writes the old primary accepts during the handover that never
+  reach the new primary are lost. When that matters, stop writes to the
+  deployment, check the replica's lag is zero (see below), and keep writes
+  stopped until the switchover finishes. A lag check alone isn't enough: the old
+  primary can take writes right after it.
+</Warning>
+
+## Check replication
+
+`GET /api/clusters/<deployment>/replication` (or the CLI command below) shows
+each pod's role, replication ID and offset, how far behind each replica is in
+bytes and seconds, and, with Sentinel, which primary each Sentinel points at and
+whether enough Sentinels are reachable to fail over (`SENTINEL CKQUORUM`). A
+short read-only Job in the deployment's namespace reads it, so a read takes a
+few seconds.
+
+```bash
+falkordb-admin operations replication <deployment> --namespace <namespace> --output json
+```
+
+## Validate
+
+```bash
+kubectl get clusters.apps.kubeblocks.io -n <namespace>
+kubectl get pods -n <namespace>
+kubectl get opsrequests.operations.kubeblocks.io -n <namespace>
+```
+
+In the Admin UI, verify **Pods**, **Operations**, **Logs**, and **Metrics**.

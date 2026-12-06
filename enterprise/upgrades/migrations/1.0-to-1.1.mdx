@@ -1,0 +1,34 @@
+---
+title: "Migration guide: upgrade FalkorDB Enterprise 1.0 to 1.1"
+sidebarTitle: "1.0 to 1.1"
+description: "Update scripts that call the FalkorDB Browser's removed app download endpoints before upgrading to FalkorDB Enterprise 1.1."
+icon: "right-left"
+---
+
+FalkorDB Enterprise 1.1 ships FalkorDB Browser 2.9.2. Browser 2.9 removes two
+endpoints from the Browser's own API. The Browser UI doesn't use them. Only
+scripts or tools that call these endpoints directly need a change.
+
+## Who is affected
+
+| Situation | Action required |
+| --- | --- |
+| You use the Browser only through its web UI | None. |
+| A script or tool calls `/api/app-links` or `/api/app-download/android` on the Browser | Remove those calls before upgrading. |
+
+## 1. Remove calls to the app download endpoints
+
+| Endpoint | Before | After |
+| --- | --- | --- |
+| `/api/app-links` | Returned download links for the native Browser apps | Removed; returns `404` |
+| `/api/app-download/android` | Served the Android app download | Removed; returns `404` |
+
+The Browser no longer offers native app downloads from inside the Browser. Find
+native installers on the
+[falkordb-browser releases page](https://github.com/FalkorDB/falkordb-browser/releases)
+instead. See the
+[falkordb-browser 2.9.0 release notes](https://github.com/FalkorDB/falkordb-browser/releases/tag/v2.9.0).
+
+## 2. Upgrade
+
+Upgrade with `install.sh` as usual. See [Upgrade FalkorDB Enterprise](/enterprise/upgrades/enterprise).
