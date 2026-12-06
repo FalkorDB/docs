@@ -83,12 +83,15 @@ def _request(method: str, path: str, payload: dict | None = None) -> HttpResult:
     return HttpResult(status, body if isinstance(body, dict) else None, raw[:500])
 
 
-def _is_ancestor(sha: str, head: str) -> bool:
-    """True when ``sha`` is a commit in this clone and an ancestor of ``head``."""
-    known = subprocess.run(
+def _commit_exists(sha: str) -> bool:
+    """True when ``sha`` names a commit this clone has."""
+    return subprocess.run(
         ["git", "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True,
     ).returncode == 0
-    return known and subprocess.run(
+
+
+def _is_ancestor(sha: str, head: str) -> bool:
+    return subprocess.run(
         ["git", "merge-base", "--is-ancestor", sha, head], capture_output=True,
     ).returncode == 0
 
@@ -97,10 +100,16 @@ class StateUnreadable(Exception):
     """The published commit could not be read, so no safe diff base is known."""
 
 
-def _read_state(graph_id: str) -> HttpResult:
+class DeadlinePassed(Exception):
+    """The run's overall deadline passed before it could finish."""
+
+
+def _read_state(graph_id: str, deadline: float) -> HttpResult:
     """GET the publish state, retrying network and server errors."""
     q = urllib.parse.urlencode({"graph_id": graph_id})
     for attempt in range(1, STATE_ATTEMPTS + 1):
+        if time.monotonic() >= deadline:
+            raise DeadlinePassed("the deadline passed while reading the published commit")
         state = _request("GET", f"/api/admin/update-graph/state?{q}")
         if state.status and state.status < 500:
             return state
@@ -111,32 +120,46 @@ def _read_state(graph_id: str) -> HttpResult:
     return state
 
 
-def choose_base(graph_id: str, before: str, head: str) -> str:
+def choose_base(graph_id: str, before: str, head: str, deadline: float) -> str:
     """The commit the live graph holds, else the push event's ``before``.
 
-    ``before`` is only safe when the server says nothing was published by
-    commit yet. After a failed run ``before`` is ahead of what the graph holds,
-    so guessing it when the state cannot be read would leave that run's files
-    out, and a successful publish would then move the checkpoint past them for
-    good. An unreadable state therefore fails the run instead.
+    ``before`` is only safe when the server says, explicitly, that nothing was
+    published by commit yet (``last_ingested_sha: null``). After a failed run
+    ``before`` is ahead of what the graph holds, so guessing it would leave that
+    run's files out, and a successful publish would then move the checkpoint
+    past them for good. Anything that does not establish the published commit
+    (an error, a malformed body, a commit this clone does not have) fails the
+    run instead.
     """
-    state = _read_state(graph_id)
+    state = _read_state(graph_id, deadline)
     if state.status != 200:
         raise StateUnreadable(
             f"could not read the published commit (HTTP {state.status or 'error'}): "
             f"{state.text}"
         )
-    published = state.body.get("last_ingested_sha")
-    if not published:
+    if "last_ingested_sha" not in state.body:
+        raise StateUnreadable(f"the state response has no last_ingested_sha: {state.text}")
+    published = state.body["last_ingested_sha"]
+    if published is None:
         return before
-    if _is_ancestor(published, head):
-        if published != before:
-            print(f"::notice::Diffing from the published commit {published[:12]} "
-                  f"instead of the push's before {before[:12]}")
-        return published
-    print(f"::warning::Published commit {published[:12]} is not in main's "
-          f"history; diffing from the push's before")
-    return before
+    if not isinstance(published, str) or not published.strip():
+        raise StateUnreadable(f"the state response has an invalid last_ingested_sha: "
+                              f"{published!r}")
+    if not _commit_exists(published):
+        raise StateUnreadable(
+            f"the graph holds commit {published[:12]}, which is not in this repository's "
+            f"history (was main rewritten?); the graph needs a manual resync"
+        )
+    # A published commit off main's history (main was rewritten but the old
+    # commit is still reachable) is still the right base: the diff from it to
+    # head is exactly what the graph lacks.
+    if not _is_ancestor(published, head):
+        print(f"::warning::Published commit {published[:12]} is not an ancestor of "
+              f"{head[:12]}; diffing from it anyway")
+    if published != before:
+        print(f"::notice::Diffing from the published commit {published[:12]} "
+              f"instead of the push's before {before[:12]}")
+    return published
 
 
 def build_payload(graph_id: str, base: str, head: str) -> dict | None:
@@ -207,8 +230,8 @@ def main() -> int:
 
     while True:
         try:
-            base = choose_base(graph_id, before, head)
-        except StateUnreadable as exc:
+            base = choose_base(graph_id, before, head, deadline)
+        except (StateUnreadable, DeadlinePassed) as exc:
             print(f"::error::{exc}")
             return 1
         payload = build_payload(graph_id, base, head)
@@ -216,6 +239,9 @@ def main() -> int:
             print("::notice::No .mdx changes since the published commit; nothing to do.")
             return 0
 
+        if time.monotonic() >= deadline:
+            print("::error::The run's deadline passed before the update could be sent")
+            return 1
         r = _request("POST", "/api/admin/update-graph?wait=false", payload)
         if r.status == 200:  # replayed: this exact diff was already published
             return report(r.body)

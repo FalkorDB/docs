@@ -66,13 +66,32 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_the_run_stops_at_its_deadline(self):
-        with mock.patch.object(rug, "TOTAL_SECONDS", 0):
+        # The deadline passes after the job is started, while polling.
+        clock = iter([0.0, 1.0, 100.0])
+        with mock.patch.object(rug, "TOTAL_SECONDS", 10), \
+             mock.patch.object(rug.time, "monotonic", side_effect=lambda: next(clock)):
             code, calls, out = self.run_with(resp(202, {"job_id": "j1"}))
         self.assertEqual(code, 1)
         self.assertIn("deadline", out)
 
+    def test_the_deadline_also_applies_before_posting(self):
+        # Base and diff take until past the deadline: nothing may be sent.
+        clock = iter([0.0, 100.0])
+        with mock.patch.object(rug, "TOTAL_SECONDS", 10), \
+             mock.patch.object(rug.time, "monotonic", side_effect=lambda: next(clock)):
+            code, calls, out = self.run_with()
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("deadline", out)
+
+    def test_a_deadline_during_the_state_read_fails_the_run(self):
+        with mock.patch.object(rug, "choose_base",
+                               side_effect=rug.DeadlinePassed("deadline passed")):
+            code, calls, out = self.run_with()
+        self.assertEqual((code, calls), (1, []))
+
     def test_a_busy_graph_is_not_retried_past_the_deadline(self):
-        with mock.patch.object(rug, "TOTAL_SECONDS", 0), \
+        # Time left to send once, but not to wait out a 60s busy retry.
+        with mock.patch.object(rug, "TOTAL_SECONDS", 30), \
              mock.patch.object(rug, "BUSY_RETRY_SECONDS", 60):
             code, calls, _ = self.run_with(resp(409, {"detail": "busy"}))
         self.assertEqual((code, len(calls)), (1, 1))
@@ -144,45 +163,79 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, calls), (0, []))
 
 
+FAR = float("inf")  # a deadline that never passes
+
+
 class BaseTests(unittest.TestCase):
-    def test_uses_the_published_commit_when_it_is_in_history(self):
-        with mock.patch.object(rug, "_request",
-                               return_value=resp(200, {"last_ingested_sha": "p"})), \
-             mock.patch.object(rug, "_is_ancestor", return_value=True), \
+    def setUp(self):
+        for p in (mock.patch.object(rug, "_commit_exists", return_value=True),
+                  mock.patch.object(rug, "_is_ancestor", return_value=True),
+                  mock.patch.object(rug.time, "sleep")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def base(self, *answers):
+        with mock.patch.object(rug, "_request", side_effect=list(answers)) as req, \
              redirect_stdout(io.StringIO()):
-            self.assertEqual(rug.choose_base("g", "b", "h"), "p")
+            try:
+                return rug.choose_base("g", "b", "h", FAR)
+            finally:
+                self.calls = req.call_count
+
+    def test_uses_the_published_commit(self):
+        self.assertEqual(self.base(resp(200, {"last_ingested_sha": "p"})), "p")
+
+    def test_falls_back_to_before_only_for_an_explicit_null(self):
+        self.assertEqual(self.base(resp(200, {"last_ingested_sha": None})), "b")
+
+    def test_a_body_without_the_checkpoint_fails(self):
+        for body in ({}, {"graph_id": "g"}):  # a non-JSON body also arrives as {}
+            with self.assertRaises(rug.StateUnreadable):
+                self.base(resp(200, body))
+
+    def test_an_invalid_checkpoint_fails(self):
+        for value in ("", "  ", 42, ["p"]):
+            with self.assertRaises(rug.StateUnreadable):
+                self.base(resp(200, {"last_ingested_sha": value}))
 
     def test_an_unreadable_state_fails_instead_of_guessing(self):
-        with mock.patch.object(rug, "_request", return_value=resp(503)), \
-             mock.patch.object(rug.time, "sleep"), redirect_stdout(io.StringIO()):
-            with self.assertRaises(rug.StateUnreadable):
-                rug.choose_base("g", "b", "h")
+        with self.assertRaises(rug.StateUnreadable):
+            self.base(*[resp(503)] * rug.STATE_ATTEMPTS)
 
     def test_a_brief_state_error_is_retried(self):
-        answers = [resp(502), resp(0), resp(200, {"last_ingested_sha": "p"})]
-        with mock.patch.object(rug, "_request", side_effect=answers), \
-             mock.patch.object(rug, "_is_ancestor", return_value=True), \
-             mock.patch.object(rug.time, "sleep"), redirect_stdout(io.StringIO()):
-            self.assertEqual(rug.choose_base("g", "b", "h"), "p")
+        self.assertEqual(
+            self.base(resp(502), resp(0), resp(200, {"last_ingested_sha": "p"})), "p")
 
     def test_an_unknown_graph_is_not_retried(self):
-        with mock.patch.object(rug, "_request", return_value=resp(404)) as req, \
-             redirect_stdout(io.StringIO()):
+        with self.assertRaises(rug.StateUnreadable):
+            self.base(resp(404))
+        self.assertEqual(self.calls, 1)
+
+    def test_a_published_commit_off_main_is_still_the_base(self):
+        with mock.patch.object(rug, "_is_ancestor", return_value=False):
+            self.assertEqual(self.base(resp(200, {"last_ingested_sha": "x"})), "x")
+
+    def test_a_published_commit_missing_from_history_fails(self):
+        with mock.patch.object(rug, "_commit_exists", return_value=False):
             with self.assertRaises(rug.StateUnreadable):
-                rug.choose_base("g", "b", "h")
-        self.assertEqual(req.call_count, 1)
+                self.base(resp(200, {"last_ingested_sha": "gone"}))
 
-    def test_falls_back_to_before_when_nothing_was_published(self):
-        with mock.patch.object(rug, "_request",
-                               return_value=resp(200, {"last_ingested_sha": None})):
-            self.assertEqual(rug.choose_base("g", "b", "h"), "b")
-
-    def test_ignores_a_published_commit_outside_main(self):
-        with mock.patch.object(rug, "_request",
-                               return_value=resp(200, {"last_ingested_sha": "x"})), \
-             mock.patch.object(rug, "_is_ancestor", return_value=False), \
+    def test_state_retries_stop_at_the_deadline(self):
+        clock = iter([0.0, 5.0, 11.0])  # the third attempt starts past the deadline
+        with mock.patch.object(rug.time, "monotonic", side_effect=lambda: next(clock)), \
+             mock.patch.object(rug, "_request", return_value=resp(503)) as req, \
              redirect_stdout(io.StringIO()):
-            self.assertEqual(rug.choose_base("g", "b", "h"), "b")
+            with self.assertRaises(rug.DeadlinePassed):
+                rug.choose_base("g", "b", "h", 10.0)
+        self.assertEqual(req.call_count, 2)
+
+
+class GitTests(unittest.TestCase):
+    """The git checks against this repository itself."""
+
+    def test_a_real_commit_exists_and_a_made_up_one_does_not(self):
+        self.assertTrue(rug._commit_exists("HEAD"))
+        self.assertFalse(rug._commit_exists("0" * 40))
 
 
 if __name__ == "__main__":
