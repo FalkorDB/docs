@@ -1,0 +1,208 @@
+"""Send the docs diff to GraphRAG-UI and wait for the graph update to finish.
+
+Invoked from .github/workflows/update-graph.yml after a push to main.
+
+An update is not request-shaped: ingesting a large diff takes minutes to
+hours, and the platform in front of GraphRAG-UI closes a held-open request
+long before that (CI saw ``502`` after about 65 seconds). So this starts the
+run with ``?wait=false``, which answers ``202`` with a job id, and polls
+``/api/admin/update-graph/jobs/{job_id}`` until the job is complete or failed.
+
+The diff is computed from the commit the live graph actually holds
+(``last_ingested_sha`` from ``/api/admin/update-graph/state``), not from the
+push event's ``before``. When a run fails, ``before`` moves on anyway and the
+files that run carried are never sent again; diffing from what landed picks
+them up on the next push.
+
+Env:
+  GRAPHRAG_UI_URL      base URL, e.g. https://graphrag.falkordb.com
+  UPDATE_GRAPH_TOKEN   shared-secret bearer token
+  GRAPH_ID             graph to update (default docs_benchmark)
+  BEFORE_SHA           the push event's ``before`` (fallback diff base)
+  HEAD_SHA             the pushed commit
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import build_diff_payload as bdp
+
+# How often to ask for the job's status, and how long to wait for it in all.
+# A 190-file diff once took 2h23m; the workflow's own timeout sits above this.
+POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "30"))
+MAX_WAIT_SECONDS = int(os.environ.get("MAX_WAIT_SECONDS", str(4 * 3600)))
+# A 409 means another update for this graph holds the lease. Its result moves
+# the base this diff should start from, so wait, then rebuild the diff.
+BUSY_RETRY_SECONDS = int(os.environ.get("BUSY_RETRY_SECONDS", "60"))
+BUSY_MAX_SECONDS = int(os.environ.get("BUSY_MAX_SECONDS", str(4 * 3600)))
+# Polls that fail at the network or the proxy (a 502 while the server is busy)
+# are retried; this many in a row means the server is really gone.
+MAX_POLL_ERRORS = int(os.environ.get("MAX_POLL_ERRORS", "10"))
+REQUEST_TIMEOUT = 120
+
+
+class HttpResult:
+    def __init__(self, status: int, body: dict | None, text: str) -> None:
+        self.status = status
+        self.body = body or {}
+        self.text = text
+
+
+def _request(method: str, path: str, payload: dict | None = None) -> HttpResult:
+    """One HTTP call to GraphRAG-UI. Network failures come back as status 0."""
+    url = os.environ["GRAPHRAG_UI_URL"].rstrip("/") + path
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {os.environ['UPDATE_GRAPH_TOKEN']}")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        return HttpResult(0, None, f"{type(exc).__name__}: {exc}")
+    try:
+        body = json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        body = None
+    return HttpResult(status, body if isinstance(body, dict) else None, raw[:500])
+
+
+def _is_ancestor(sha: str, head: str) -> bool:
+    """True when ``sha`` is a commit in this clone and an ancestor of ``head``."""
+    known = subprocess.run(
+        ["git", "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True,
+    ).returncode == 0
+    return known and subprocess.run(
+        ["git", "merge-base", "--is-ancestor", sha, head], capture_output=True,
+    ).returncode == 0
+
+
+def choose_base(graph_id: str, before: str, head: str) -> str:
+    """The commit the live graph holds, else the push event's ``before``."""
+    q = urllib.parse.urlencode({"graph_id": graph_id})
+    state = _request("GET", f"/api/admin/update-graph/state?{q}")
+    published = state.body.get("last_ingested_sha") if state.status == 200 else None
+    if published and _is_ancestor(published, head):
+        if published != before:
+            print(f"::notice::Diffing from the published commit {published[:12]} "
+                  f"instead of the push's before {before[:12]}")
+        return published
+    if state.status != 200:
+        print(f"::warning::Could not read the published commit "
+              f"(HTTP {state.status or 'error'}); diffing from the push's before")
+    elif published:
+        print(f"::warning::Published commit {published[:12]} is not in main's "
+              f"history; diffing from the push's before")
+    return before
+
+
+def build_payload(graph_id: str, base: str, head: str) -> dict | None:
+    """The request body for this diff, or None when no .mdx file changed."""
+    if set(base) == {"0"}:
+        base = bdp.EMPTY_TREE_SHA
+    diff = bdp._git_diff_name_status(base, head)
+    added, modified, deleted = bdp._collect_md_changes(diff, head)
+    if not (added or modified or deleted):
+        return None
+    print(f"::notice::Diff {base[:12]}..{head[:12]}: "
+          f"+{len(added)} ~{len(modified)} -{len(deleted)} files")
+    return {
+        "graph_id": graph_id,
+        "head_sha": head,
+        "files": {"added": added, "modified": modified, "deleted": deleted},
+    }
+
+
+def wait_for_job(job_id: str) -> dict | None:
+    """Poll the job until it stops running. None when it never finished."""
+    deadline = time.monotonic() + MAX_WAIT_SECONDS
+    errors, phase = 0, None
+    while time.monotonic() < deadline:
+        r = _request("GET", f"/api/admin/update-graph/jobs/{urllib.parse.quote(job_id)}")
+        if r.status == 200:
+            errors = 0
+            if r.body.get("phase") != phase:
+                phase = r.body.get("phase")
+                print(f"Job {job_id}: {r.body.get('status')} ({phase})", flush=True)
+            if r.body.get("status") != "running":
+                return r.body
+        elif r.status == 404:
+            print(f"::error::Job {job_id} is unknown to the server: {r.text}")
+            return None
+        else:
+            errors += 1
+            print(f"::warning::Polling job {job_id} failed "
+                  f"(HTTP {r.status or 'error'}, {errors}/{MAX_POLL_ERRORS}): {r.text}")
+            if errors >= MAX_POLL_ERRORS:
+                return None
+        time.sleep(POLL_SECONDS)
+    print(f"::error::Job {job_id} still running after {MAX_WAIT_SECONDS}s")
+    return None
+
+
+def report(result: dict | None) -> int:
+    """Print a run's outcome; 0 only for a successful publish."""
+    if not result or not result.get("success"):
+        print(f"::error::The graph update did not publish: {json.dumps(result)}")
+        return 1
+    print(f"::notice::Published {result.get('promoted_graph')}: "
+          f"+{result.get('added_count', 0)} ~{result.get('modified_count', 0)} "
+          f"-{result.get('deleted_count', 0)}")
+    for key in ("missing_documents", "unresolved_documents", "unverified_markers"):
+        if result.get(key):
+            print(f"::warning::{key}: {', '.join(result[key])}")
+    if result.get("sha_withheld"):
+        print("::warning::The published commit was withheld; the next push re-sends "
+              "the unresolved documents")
+    return 0
+
+
+def main() -> int:
+    graph_id = os.environ.get("GRAPH_ID", "docs_benchmark")
+    before, head = os.environ["BEFORE_SHA"], os.environ["HEAD_SHA"]
+    busy_deadline = time.monotonic() + BUSY_MAX_SECONDS
+
+    while True:
+        base = choose_base(graph_id, before, head)
+        payload = build_payload(graph_id, base, head)
+        if payload is None:
+            print("::notice::No .mdx changes since the published commit; nothing to do.")
+            return 0
+
+        r = _request("POST", "/api/admin/update-graph?wait=false", payload)
+        if r.status == 200:  # replayed: this exact diff was already published
+            return report(r.body)
+        if r.status == 202:
+            job_id = r.body["job_id"]
+            print(f"Started job {job_id}" + (" (attached to a run in flight)"
+                                             if r.body.get("attached") else ""))
+            job = wait_for_job(job_id)
+            if job is None:
+                return 1
+            if job.get("status") == "failed":
+                print(f"::error::Job {job_id} failed in phase {job.get('phase')}: "
+                      f"{job.get('error')}")
+                return 1
+            return report(job.get("result"))
+        if r.status == 409 and time.monotonic() < busy_deadline:
+            print(f"::notice::Another update holds the graph; retrying in "
+                  f"{BUSY_RETRY_SECONDS}s. {r.body.get('detail', '')}")
+            time.sleep(BUSY_RETRY_SECONDS)
+            continue
+        print(f"::error::update-graph answered HTTP {r.status or 'error'}: {r.text}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
