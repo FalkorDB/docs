@@ -645,7 +645,7 @@ reports `Node By Label Scan`, which is the quickest way to spot a missing index.
 - `LIMIT` does not restrict eager operations. `UNWIND [1,2,3] AS v CREATE (a {property: v}) RETURN a LIMIT 1` creates three nodes and returns one.
 - When a relationship in a pattern is never referenced elsewhere, FalkorDB only verifies that at least one match exists. Reference the alias (for example `WHERE ID(e) >= 0`) when you need every match.
 - Aggregation functions are not allowed inside pattern comprehensions. Aggregate in a preceding `WITH` or use `size()` on the resulting list.
-- The regex operator `=~` is unsupported in v4.x, and in 6.x it currently matches anywhere in the string rather than the whole string. Use `string.matchRegEx()` / `string.replaceRegEx()`, or `STARTS WITH`, `ENDS WITH`, `CONTAINS`.
+- The regex operator `=~` is unsupported in v4.x, and in 6.x it currently matches anywhere in the string rather than the whole string. Use `string.matchRegEx()` for pattern filters, or `STARTS WITH`, `ENDS WITH`, `CONTAINS`.
 - Label expressions such as `(n:A|B)` in node patterns are unsupported. Filter with `WHERE n:A OR n:B`.
 - Vector index queries do not combine with property filters.
 
