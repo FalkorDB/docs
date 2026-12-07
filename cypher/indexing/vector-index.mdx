@@ -347,16 +347,18 @@ Vector indexes are essential for:
 
 ### Similarity Function Tradeoffs
 
-**Cosine Similarity:**
-- Best for: Text embeddings, normalized vectors
-- Measures: Angular distance between vectors
-- Range: -1 to 1 (1 = identical direction)
-- Use when: Vector magnitude is not meaningful
+Both functions return `score` as a distance, so lower is always closer.
 
-**Euclidean Distance:**
+**Cosine (`cosine`):**
+- Best for: Text embeddings, normalized vectors
+- Measures: The angle between vectors, as cosine distance (1 − cosine similarity)
+- Score range: 0 to 2 (0 = same direction, 1 = orthogonal, 2 = opposite direction)
+- Use when: Vector magnitude is not meaningful. Vectors that differ only in length score about `0`.
+
+**Euclidean (`euclidean`):**
 - Best for: Unnormalized data, physical measurements
 - Measures: Straight-line distance between vectors
-- Range: 0 to ∞ (0 = identical)
+- Score range: 0 to ∞ (0 = identical)
 - Use when: Both direction and magnitude matter
 
 ### Example: Realistic Vector Search
