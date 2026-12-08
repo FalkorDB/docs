@@ -1,7 +1,8 @@
 # Incrementally updates the FalkorDB docs knowledge graph whenever .mdx
-# files change on main. Computes the diff against the previous HEAD,
-# POSTs it to GraphRAG-UI's /api/admin/update-graph endpoint, which does
-# the SDK ingestion + smoke test + atomic alias flip server-side.
+# files change on main. Computes the diff from the commit the live graph
+# holds, POSTs it to GraphRAG-UI's /api/admin/update-graph endpoint (which
+# does the SDK ingestion + smoke test + atomic alias flip server-side), and
+# polls the job until it finishes. See .github/scripts/run_update_graph.py.
 
 name: Update graph (incremental)
 
@@ -20,7 +21,8 @@ concurrency:
 jobs:
   update-graph:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A large diff can take hours to ingest (190 files once took 2h23m).
+    timeout-minutes: 270
     permissions:
       contents: read
     env:
@@ -32,20 +34,9 @@ jobs:
         with:
           fetch-depth: 0  # full history needed for the diff below
 
-      - name: Build diff payload
-        id: payload
+      - name: Update the graph and wait for it
         env:
-          BASE_SHA: ${{ github.event.before }}
+          BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
-        run: python3 .github/scripts/build_diff_payload.py
-
-      - name: Call admin update-graph endpoint
-        if: steps.payload.outputs.skip != 'true'
-        run: |
-          curl -X POST "$GRAPHRAG_UI_URL/api/admin/update-graph" \
-            -H "Authorization: Bearer ${{ secrets.UPDATE_GRAPH_TOKEN }}" \
-            -H "Content-Type: application/json" \
-            --data-binary @payload.json \
-            --fail-with-body \
-            --show-error \
-            --max-time 1800
+          UPDATE_GRAPH_TOKEN: ${{ secrets.UPDATE_GRAPH_TOKEN }}
+        run: python3 .github/scripts/run_update_graph.py
