@@ -127,7 +127,7 @@ While a write query is executing, concurrent read queries observe the graph stat
 
 This provides an isolation level similar to **snapshot isolation** for readers: each read query sees a consistent view of the graph at the point the query began executing.
 
-In FalkorDB 4.x and in 6.x before 6.4, a write waits for the reads already running on the graph to finish, and new reads wait while it holds the write lock. From 6.4 this happens only on graphs with a Fulltext or Vector index. On other graphs, reads and writes run side by side. See [Writes beside reads](/design/mvcc#writes-beside-reads).
+In FalkorDB 4.x and in 6.x before 6.4, a write waits for the reads already running on the graph to finish, and new reads wait while it holds the write lock. From 6.4, ordinary data writes (`CREATE`, `MERGE`, `SET`, `DELETE`) do this only on graphs with a Fulltext or Vector index. On other graphs they run side by side with reads. Index and constraint changes and commands such as `GRAPH.DELETE` still take the write lock on every graph. See [Writes beside reads](/design/mvcc#writes-beside-reads).
 
 ## Practical Implications
 

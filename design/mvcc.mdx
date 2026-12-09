@@ -24,7 +24,7 @@ For atomicity of a single query and the general concurrency model, see [Atomicit
 | Do reads block each other? | No. |
 | Does a running read delay a write? | Not from 6.4, unless the graph has a Fulltext or Vector index. |
 | Does a running write delay a read? | Not from 6.4, unless the graph has a Fulltext or Vector index. |
-| Do two writes on the same graph run at the same time? | No. Writes on one graph still run one at a time, in arrival order. |
+| Do two writes on the same graph run at the same time? | `GRAPH.QUERY` writes on one graph still run one at a time, in arrival order. A `MULTI`/`EXEC`, Lua or `GRAPH.BULK` write can run while one of them is running; the writes still publish one after another, and the one that loses runs again (see [Reruns](#reruns)). |
 | Can a write query run more than once? | Yes, internally, from 6.4. Clients and replicas only ever see the run that publishes. See [Reruns](#reruns). |
 | Does building a Range index block reads and writes? | Not from 6.4. `CREATE INDEX` itself briefly takes the write lock, then the index is built in the background. |
 
@@ -42,7 +42,7 @@ Once a write publishes, every query that **starts** after that sees it. Reads th
 
 In earlier versions, a write had to wait until every read already running on the graph had finished. It then held the graph's write lock, and new reads waited behind it. One slow analytical query could therefore hold up every write on the graph, and every read queued behind that write.
 
-From 6.4, on a graph with **no Fulltext or Vector index**, a write does not take the write lock at all:
+From 6.4, on a graph with **no Fulltext or Vector index**, an ordinary data write (`CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE`) does not take the write lock. The exceptions are index and constraint changes, the commands listed [below](#which-writes-run-beside-reads), and a write that has [run again](#reruns) too many times. Instead:
 
 1. It matches and builds its changes in its own version while reads keep running.
 2. It publishes the new version in one step.
@@ -179,7 +179,7 @@ The counters that are most useful when tuning a workload:
 | `concurrent_publish` | Of those, the writes that published | |
 | `locked_escalation` | Writes that took the write lock | High on a graph you expected to run beside reads? Look for a Fulltext or Vector index on it. |
 | `stale_rerun` | Writes that ran again because another write published first | Grows with `MULTI`/`EXEC`, Lua or `GRAPH.BULK` writes to the same graph. |
-| `stale_rerun_as_writer` | Writes that hit the rerun limit and ran under the lock | Should stay small compared with `stale_rerun`. |
+| `stale_rerun_as_writer` | Writes that ran under the lock after 3 stale runs, or after one stale run that took 10 ms or longer | Should stay small compared with `stale_rerun`. Many slow stale runs point to long writes racing `MULTI`/`EXEC`, Lua or `GRAPH.BULK` writes. |
 | `concurrent_publish_refused` | Writes whose version was out of date when they tried to publish | Each of these also runs again. |
 | `building_index_plan` | Queries planned with a scan because a Range index was still being built | Expected right after `CREATE INDEX`. Should stop growing once the index is `OPERATIONAL`. |
 
@@ -198,7 +198,7 @@ The `batch_*` counters and `building_index_scan` describe the internals of backg
     A Fulltext or Vector index anywhere on a graph makes every write on that graph wait for running reads and hold the write lock. Check `locked_escalation` in `GRAPH.DEBUG MVCC_STATS`. If write latency under read load matters, keep the vector data in a separate graph.
   </Accordion>
   <Accordion title="Can two writes to the same graph run in parallel?">
-    No. Writes to one graph run one at a time, in arrival order. Writes to different graphs have separate queues and can run at the same time.
+    `GRAPH.QUERY` writes to one graph run one at a time, in arrival order. A `MULTI`/`EXEC`, Lua or `GRAPH.BULK` write can run while one of them is running, but writes to a graph always publish one after another: if one publishes first, the other runs again on the new version. Writes to different graphs have separate queues and can run at the same time.
   </Accordion>
   <Accordion title="My user-defined function was called twice for one write query. Is that a bug?">
     No. A write can run more than once internally when another write publishes first (see [Reruns](#reruns)). Only the run that publishes replies, is stored and is replicated. Avoid side effects in UDFs that depend on being called exactly once.
