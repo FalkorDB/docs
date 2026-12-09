@@ -1,0 +1,215 @@
+---
+title: "Multi-Version Concurrency Control (MVCC)"
+sidebarTitle: "MVCC"
+description: "How FalkorDB keeps versions of a graph so reads never see a partial write, when writes run beside reads, when they fall back to the write lock, and how to observe it."
+---
+
+FalkorDB keeps every graph as a series of **versions**. A read runs on the version that was current when it started, and a write builds a new private version that no one sees until the write publishes it. This page explains what that means for your queries: what runs at the same time, what waits, what it costs, and how to check what your server is doing.
+
+For atomicity of a single query and the general concurrency model, see [Atomicity and Concurrency Control](/design/concurrency).
+
+<Info>
+  **Which versions this page applies to**
+
+  - **FalkorDB 6.0 and later** (the Rust engine): reads run on snapshots, as described in [Snapshot reads](#snapshot-reads).
+  - **FalkorDB 6.4 and later**: writes also run beside reads, and Range indexes are built in the background. These parts are marked below.
+  - **FalkorDB 4.x** (the C engine) does not use the model on this page. Writes there take the graph's write lock, as described in [Atomicity and Concurrency Control](/design/concurrency).
+</Info>
+
+## In short
+
+| Question | Answer |
+| :--- | :--- |
+| Can a read see half of a write? | No. A read sees one published version from start to end. |
+| Do reads block each other? | No. |
+| Does a running read delay a write? | Not from 6.4, unless the graph has a Fulltext or Vector index. |
+| Does a running write delay a read? | Not from 6.4, unless the graph has a Fulltext or Vector index. |
+| Do two writes on the same graph run at the same time? | No. Writes on one graph still run one at a time, in arrival order. |
+| Can a write query run more than once? | Yes, internally, from 6.4. Clients and replicas only ever see the run that publishes. See [Reruns](#reruns). |
+| Does building a Range index block reads and writes? | Not from 6.4. `CREATE INDEX` itself briefly takes the write lock, then the index is built in the background. |
+
+## Snapshot reads
+
+When a read query starts, it takes the graph's current version and keeps it until it ends. Every clause of the query (`MATCH`, `OPTIONAL MATCH`, subqueries, procedure calls) sees that same version, even if writes publish newer versions while the read is running.
+
+A write builds its changes into a private copy of the graph. Unchanged parts of the graph are shared with the published version, so a write copies only what it changes. Nothing the write does is visible to anyone until it publishes. A failed or timed-out write is discarded, so it never leaves partial changes behind.
+
+Once a write publishes, every query that **starts** after that sees it. Reads that were already running keep their older version until they finish.
+
+## Writes beside reads
+
+<Note>This section describes FalkorDB 6.4 and later.</Note>
+
+In earlier versions, a write had to wait until every read already running on the graph had finished. It then held the graph's write lock, and new reads waited behind it. One slow analytical query could therefore hold up every write on the graph, and every read queued behind that write.
+
+From 6.4, on a graph with **no Fulltext or Vector index**, a write does not take the write lock at all:
+
+1. It matches and builds its changes in its own version while reads keep running.
+2. It publishes the new version in one step.
+3. Reads that are already running finish on the version they started with. Reads that start afterwards see the new one.
+
+The difference shows up when a write arrives during a long read. Here a graph of 2 million nodes is running a read of about one second, and a `CREATE` arrives while that read is in progress:
+
+| Graph | Time for the `CREATE` to return |
+| :--- | :--- |
+| No Fulltext or Vector index | 2 ms |
+| One Vector index, on a different label | 796 ms (it waited for the read to finish) |
+
+### Which writes run beside reads
+
+| Runs beside reads | Still takes the write lock |
+| :--- | :--- |
+| `GRAPH.QUERY` writes | Any write on a graph that has a Fulltext or Vector index |
+| Writes inside `MULTI`/`EXEC` and Lua scripts | `CREATE INDEX`, `DROP INDEX` and constraint creation or removal |
+| `GRAPH.PROFILE` of a write | `GRAPH.DELETE`, `GRAPH.COPY` and `RESTORE` |
+| [`GRAPH.BULK`](/design/bulk-spec) loads | Loading an RDB file |
+| Replaying the AOF on restart | |
+| Applying replicated writes on a replica | |
+
+### Fulltext and Vector indexes keep the write lock
+
+Fulltext and Vector indexes are stored by the search engine, outside the graph's versions. Reads query them directly, so a write that changes them cannot run beside the reads. On these graphs a write waits for running reads, holds the write lock, and new reads wait for it to finish, as in earlier versions.
+
+The check is for the **whole graph**: a single Fulltext or Vector index, on any label or relationship type, makes every write on that graph take the lock. This includes writes that never touch an indexed property.
+
+If a Fulltext or Vector index is created while a write is running beside reads, that write notices it before publishing, discards its version, and runs again under the lock.
+
+Range indexes are part of the graph's versions and do not have this effect.
+
+<Tip>
+  If a graph has a high write rate **and** long or frequent reads, and you need a Fulltext or Vector index, consider putting the indexed data (for example, document chunks with their embeddings) in a separate graph. Writes to the graph without those indexes then keep running beside reads.
+</Tip>
+
+### Writes are still one at a time per graph
+
+Running beside reads does not mean running beside other writes. `GRAPH.QUERY` writes to one graph still go through a per-graph queue and run one at a time, in arrival order. Each graph has its own queue, so writes to different graphs can run at the same time.
+
+A few writes do not go through that queue. Writes inside `MULTI`/`EXEC` and Lua scripts run immediately on the main Redis thread, and `GRAPH.BULK` loads run on their own. They also run beside reads, but a queued write that was already running can find that one of them published first. That case is handled by a rerun.
+
+## Reruns
+
+<Note>This section describes FalkorDB 6.4 and later.</Note>
+
+A write running beside reads builds on the version that was current when it started. If another write publishes first, the version it built on is out of date (**stale**). Publishing it would lose the other write's changes, so FalkorDB discards it and **runs the query again from the start** on the new version.
+
+In practice this happens when a `MULTI`/`EXEC` block, a Lua script or a `GRAPH.BULK` load writes to the same graph while a queued write is running. A background index build does not cause reruns: the build catches up on the writes instead.
+
+To make sure a write always finishes:
+
+- After **3** stale runs, or after a single stale run that took **10 ms or longer**, the query runs again under the write lock. Nothing can make that run stale.
+- All runs of a query share **one timeout**, counted from the first run. A rerun does not get a fresh timeout. The same goes for the slow log: its time covers every run.
+
+What this means for your queries:
+
+- **Clients and replicas see only one run.** A discarded run published nothing and sent no reply. Only the run that publishes replies to the client, is replicated, and is written to the AOF.
+- **Functions with side effects may run more than once.** A [user-defined function](/udfs) called in a write query, or a non-deterministic function such as `rand()` or `timestamp()`, can run once per attempt. The values you get back, and the values stored in the graph, come only from the run that published. Do not rely on a UDF being called exactly once per write query.
+- **The reported execution time** includes every run and any wait for the lock.
+
+## Index builds
+
+<Note>This section describes FalkorDB 6.4 and later.</Note>
+
+`CREATE INDEX` for a Range index takes the write lock just long enough to register the index: like any locked write, it first waits for the reads already running on the graph. It then returns, and the index is built in the background, in batches, while reads and writes keep running. Writes made during the build are added to the index too.
+
+While the build runs, `db.indexes()` reports its progress:
+
+```cypher
+CALL db.indexes() YIELD label, properties, types, status
+RETURN label, properties, types, status
+```
+
+```text
+Person  [id]  {id: [RANGE]}  [Indexing] 640000/2000001: UNDER CONSTRUCTION
+```
+
+Once the build is done, `status` is `OPERATIONAL`.
+
+A query planned while the index is still being built does not use it. It answers by scanning instead, so the results are the same, only slower. Queries planned after the build finishes use the index automatically.
+
+<Tip>
+  After creating an index on a large graph, wait for `db.indexes()` to report `OPERATIONAL` before you measure query performance or start latency-sensitive traffic.
+</Tip>
+
+## Isolation guarantees
+
+- **No partial reads.** A query never sees part of another query's changes.
+- **Consistent snapshot.** A read sees exactly one published version for its whole run.
+- **A single order of writes.** The writes to a graph publish one after another, in one order. A write never publishes on top of a version that changed under it, because it would be stale and run again.
+- **Read your own writes in a query.** Within one write query, later clauses see the changes made by earlier ones (see [Write Ordering and Post-Write Visibility](/design/concurrency#write-ordering-and-post-write-visibility)).
+
+Together, these make every query on a server appear to take effect at a single point in time, between when it was sent and when it was answered. This holds on a single server: reads on a replica can be behind the primary. FalkorDB tests this nightly with [Jepsen](https://github.com/FalkorDB/FalkorDB/tree/main/tests/jepsen), a client-side checker that looks for strict serializability violations. The test runs queued writes against `MULTI`/`EXEC` writes, creates and drops Range and Fulltext indexes during the run, and pauses or kills the server. It also checks that every write acknowledged before a `kill -9` survives an AOF restart.
+
+These guarantees cover **one query at a time**. To make several queries atomic together, use `MULTI`/`EXEC` (see [When You Need External Coordination](/design/concurrency#when-you-need-external-coordination)).
+
+## Memory
+
+A version that a read is still using stays in memory until that read ends. Versions share all the data they have in common, so the extra memory is roughly the parts of the graph that were changed while the read was running.
+
+Usually that is small. It can grow when a read runs for a long time **and** many writes change large parts of the graph meanwhile. If you see memory rise during long-running reads under heavy writes, that is the likely cause. It is released when those reads finish. Use [`TIMEOUT_MAX`](/getting-started/configuration#timeout_max) to bound how long a read can run.
+
+## Observing MVCC on your server
+
+`GRAPH.DEBUG MVCC_STATS` returns counters of what MVCC writes and index builds have done since the server started. It is a diagnostic command: the list of counters may change between versions.
+
+```bash
+redis-cli GRAPH.DEBUG MVCC_STATS
+```
+
+```text
+ 1) "stale_rerun"
+ 2) (integer) 0
+ 3) "stale_rerun_as_writer"
+ 4) (integer) 0
+ 5) "locked_escalation"
+ 6) (integer) 3
+ 7) "concurrent_writer"
+ 8) (integer) 5
+ 9) "concurrent_publish"
+10) (integer) 5
+...
+```
+
+`GRAPH.DEBUG MVCC_STATS RESET` sets them all back to zero. The counters cover the whole server, not one graph, and they are not replicated.
+
+The counters that are most useful when tuning a workload:
+
+| Counter | Counts | What to look for |
+| :--- | :--- | :--- |
+| `concurrent_writer` | Writes that ran beside reads | Should cover most of your writes. |
+| `concurrent_publish` | Of those, the writes that published | |
+| `locked_escalation` | Writes that took the write lock | High on a graph you expected to run beside reads? Look for a Fulltext or Vector index on it. |
+| `stale_rerun` | Writes that ran again because another write published first | Grows with `MULTI`/`EXEC`, Lua or `GRAPH.BULK` writes to the same graph. |
+| `stale_rerun_as_writer` | Writes that hit the rerun limit and ran under the lock | Should stay small compared with `stale_rerun`. |
+| `concurrent_publish_refused` | Writes whose version was out of date when they tried to publish | Each of these also runs again. |
+| `building_index_plan` | Queries planned with a scan because a Range index was still being built | Expected right after `CREATE INDEX`. Should stop growing once the index is `OPERATIONAL`. |
+
+The `batch_*` counters and `building_index_scan` describe the internals of background index builds and are mainly useful when reporting a bug.
+
+## Frequently Asked Questions
+
+<AccordionGroup>
+  <Accordion title="Do I need to change my application to benefit from MVCC?">
+    No. Queries, commands and results are unchanged. Writes on graphs without a Fulltext or Vector index start running beside reads automatically after an upgrade to 6.4.
+  </Accordion>
+  <Accordion title="Can I turn off writes beside reads?">
+    There is no setting for it. Writes on a graph with a Fulltext or Vector index always take the write lock.
+  </Accordion>
+  <Accordion title="Why did my write get slower after I added a Vector index?">
+    A Fulltext or Vector index anywhere on a graph makes every write on that graph wait for running reads and hold the write lock. Check `locked_escalation` in `GRAPH.DEBUG MVCC_STATS`. If write latency under read load matters, keep the vector data in a separate graph.
+  </Accordion>
+  <Accordion title="Can two writes to the same graph run in parallel?">
+    No. Writes to one graph run one at a time, in arrival order. Writes to different graphs have separate queues and can run at the same time.
+  </Accordion>
+  <Accordion title="My user-defined function was called twice for one write query. Is that a bug?">
+    No. A write can run more than once internally when another write publishes first (see [Reruns](#reruns)). Only the run that publishes replies, is stored and is replicated. Avoid side effects in UDFs that depend on being called exactly once.
+  </Accordion>
+  <Accordion title="Does a rerun reset the query timeout?">
+    No. All runs of a write query share one timeout, counted from the first run.
+  </Accordion>
+  <Accordion title="Do reads on a replica wait for replicated writes?">
+    Not from 6.4, on graphs without a Fulltext or Vector index. A replica applies replicated writes beside its running reads.
+  </Accordion>
+  <Accordion title="Does a long read keep old data in memory?">
+    Yes, the parts of the graph that changed while it was running, until it ends. See [Memory](#memory).
+  </Accordion>
+</AccordionGroup>

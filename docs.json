@@ -267,7 +267,8 @@
                   "design/result-structure",
                   "design/bulk-spec",
                   "design/third-party",
-                  "design/concurrency"
+                  "design/concurrency",
+                  "design/mvcc"
                 ],
                 "root": "design/index"
               },
