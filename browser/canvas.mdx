@@ -190,7 +190,7 @@ does nothing.
 
 ### Migrating from the flat API
 
-The breaking Canvas major release removes `ForceGraphConfig` and the old flat renderer-specific
+Canvas 0.5.0 removes `ForceGraphConfig` and the old flat renderer-specific
 configuration and methods; there are no compatibility aliases. Change the
 type to `CanvasConfig`, move 2D-only settings into `twoD`, and move 3D settings
 into `threeD`. Shared settings remain at the top level:
@@ -198,23 +198,38 @@ into `threeD`. Shared settings remain at the top level:
 ```typescript
 canvas.setConfig({
   nodeStyle: { fontFamily: 'SofiaSans' },
+  largeGraph: { enabled: true },
   twoD: {
     nodeStyle: { fontSize: 6 },
-    largeGraph: { enabled: true },
     linkLineDash: (link) => link.relationship === 'KNOWS' ? [8, 4] : [],
   },
-  threeD: { largeGraph: { enabled: true } },
+  threeD: { largeGraph: { maxLabeledElements: 1000, nodeInstancing: true } },
 });
 ```
 
 Replace `canvas.getViewport()`, `canvas.setViewport()`, `canvas.getGraph()`,
 and `canvas.getCullingStats()` with the appropriate namespace methods above.
 Move 2D-only `nodeStyle`, `linkStyle`, and `interaction` fields into their
-corresponding `twoD` objects; keep shared font and interaction fields at the
-top level. Old flat mode-specific settings, including nested fields, throw a
-`TypeError` with migration guidance. See the upstream
-[Canvas README](https://github.com/FalkorDB/falkordb-ui/blob/main/web-components/canvas/README.md)
-and its linked migration guide for the complete mapping.
+corresponding `twoD` objects; keep shared font, stroke, glow, and interaction
+fields at the top level. Replace the old combined node glow settings with
+`nodeStyle.selectedGlowColor`, `selectedGlowOpacity`, `selectedGlowSpread`, and
+`nodeStyle.expansionGlow`. The old `glowSteps` setting is removed. Move
+`twoD.linkStyle.edgeGap` to `linkStyle.edgeGap`.
+
+To preserve earlier glow values, map `glowDuration`, `glowColor`, and
+`expansionGlowSpreadScale` to `expansionGlow.duration`, `expansionGlow.color`,
+and `expansionGlow.spreadScale`, respectively. Map `glowSpread` to both
+`selectedGlowSpread` and `expansionGlow.spread`, and `glowMaxOpacity` to both
+`selectedGlowOpacity` and `expansionGlow.opacity`.
+
+Move the shared `largeGraph` fields (`enabled`, `viewportPadding`,
+`lowZoomThreshold`, and the `skip*AtLowZoom` settings) from the old
+`twoD.largeGraph` / `threeD.largeGraph` locations to the top level.
+`threeD.largeGraph` retains only `maxLabeledElements` and `nodeInstancing`.
+Old flat mode-specific settings, including nested fields, throw a `TypeError`
+with migration guidance. See the
+[Canvas 0.5.0 migration guide](https://github.com/FalkorDB/falkordb-ui/blob/main/web-components/canvas/MIGRATION-v0.5.0.md)
+for the complete mapping.
 
 If you mutate computed `GraphLink` objects returned by the native graph
 instance, `curve` now controls 3D curvature and `curve2D` controls 2D
@@ -250,10 +265,11 @@ retained when switching dimensions.
 | `dimmed` | `false` | Enable dimming based on `isNodeDimmed` and `isLinkDimmed`. |
 | `isNodeDimmed`, `isLinkDimmed` | | Predicates selecting nodes or links to dim when `dimmed` is enabled. |
 | `dimOpacity` | `0.15` | Opacity multiplier for dimmed elements. |
-| `nodeStyle`, `linkStyle` | | Shared label font family and weights; `linkStyle.fontSize` sets the default link caption size. |
+| `nodeStyle`, `linkStyle` | | Shared caption, border, and glow settings. `linkStyle.fontSize` sets the default link caption size. |
 | `simulation` | | Force simulation options, including `workerLayout` for large 3D graphs. |
 | `interaction` | | Shared tooltip, zoom-to-fit, and contrast settings. |
-| `twoD`, `threeD` | | Mode-specific styles, rendering, and large-graph settings. |
+| `largeGraph` | | Shared culling and low-zoom rendering controls for both renderers. |
+| `twoD`, `threeD` | | Mode-specific styles and rendering; `threeD.largeGraph` adds caption-limit and instancing settings. |
 | `eventHandlers` | | Callbacks for graph interaction and lifecycle events. |
 
 For the complete list and defaults of the nested style, simulation, and
@@ -265,6 +281,7 @@ and the [TypeScript definitions](https://github.com/FalkorDB/falkordb-ui/blob/ma
 ```typescript
 canvas.setConfig({
   captionsKeys: ['name'],
+  nodeStyle: { captionFontSize: 6 },
   linkStyle: { fontSize: 8 },
   twoD: {
     nodeStyle: { captionPosition: 'above', captionGap: 2, fontSize: 6 },
@@ -276,15 +293,44 @@ canvas.setConfig({
 to keep captions inside nodes. Other accepted positions are `'below'`, `'left'`,
 and `'right'`. The outside-caption gap is
 `1` world unit by default and must be finite and non-negative, or `setConfig`
-throws `RangeError`. Outside captions use the foreground color and the fixed
-`fontSize`, which defaults to `6` world units. The interactive example starts
-with outside captions enabled and `'above'` selected. In 3D, captions are below
-the node.
+throws `RangeError`. Outside captions use the foreground color and the shared
+`nodeStyle.captionFontSize`, which defaults to `6` world units. This also sets
+the fixed size of 3D captions, which are below the node. The interactive example
+starts with outside captions enabled and `'above'` selected.
 
-For inside captions, the default `textFillRatio: 0.85` auto-sizes the full
-caption onto one line. Set `textFillRatio: 0` to use the fixed `fontSize`
-instead; text can then wrap or truncate to fit. `linkStyle.fontSize` defaults
-to `6` world units in both modes, and a link's `fontSize` overrides it.
+For inside captions, `twoD.nodeStyle.textFillRatio: 0.85` auto-sizes the full
+caption onto one line. Set `textFillRatio: 0` to use the fixed
+`twoD.nodeStyle.fontSize` instead; text can then wrap or truncate to fit.
+`linkStyle.fontSize` defaults to `6` world units in both modes, and a link's
+`fontSize` overrides it.
+
+#### Node glow
+
+Shared `nodeStyle` settings control the expansion pulse and persistent selection
+halo in both renderers. The selected halo defaults to blue (`[59, 130, 246]`),
+opacity `0.8`, and spread `12`. The independent `expansionGlow` pulse defaults
+to yellow (`[255, 234, 167]`), opacity `0.9`, spread `10`, spread scale `0.9`,
+and duration `10000` milliseconds. Spread is measured in 3D world units and
+projected onto the 2D screen at the current zoom. The selected halo is hidden
+during an expansion or collapse pulse and returns after the pulse; the
+selection border stays visible.
+
+```typescript
+canvas.setConfig({
+  nodeStyle: {
+    selectedGlowColor: [59, 130, 246],
+    selectedGlowOpacity: 0.8,
+    selectedGlowSpread: 12,
+    expansionGlow: {
+      color: [255, 234, 167],
+      opacity: 0.9,
+      spread: 10,
+      spreadScale: 0.9,
+      duration: 10000,
+    },
+  },
+});
+```
 
 #### Event Handlers
 
@@ -427,10 +473,28 @@ the border or selection outline. Custom visuals define their own geometry.
 | `arrowSize` | `8` | Arrowhead length in world units |
 | `data` | *required* | Link properties as key-value pairs |
 
-In 2D, selection doubles the link width and arrow size. In 3D, the width of
-links that are not selected is `threeD.linkWidth` in world units (default `0`,
-a hairline); selected width is `1.5 * max(link.width ?? 1, threeD.linkWidth)`. Selection also
-emphasizes the arrow length. These width rules apply to solid and dashed links.
+In 2D, `twoD.linkStyle.widthUnselected` sets the fallback width in screen
+pixels when the link has no `width`. Selection doubles that width unless
+`twoD.linkStyle.widthSelected` is set; it also doubles the arrow size. In 3D,
+links that are not selected use `threeD.linkWidth` in world units (default `0`, a
+hairline). Selected links use `threeD.linkWidthSelected` when set, otherwise
+`1.5 * max(link.width ?? 1, threeD.linkWidth)`. Selection also emphasizes the
+arrow length. These width rules apply to solid and dashed links.
+
+Selected links and their arrowheads have a halo controlled by shared
+`linkStyle.selectedGlowColor` (default `[59, 130, 246]`),
+`selectedGlowOpacity` (default `0.8`), and `selectedGlowSpread` (default `6`
+3D world units, projected onto the 2D screen at the current zoom).
+The selected-link halo's zoom response is capped between `0.65×` and `1.35×`
+in both dimensions. In 2D it retains its screen-space curve; in 3D it scales
+more gently with camera projection. The arrow halo follows the rounded arrow
+outline and joins the shaft glow with rounded ends. The `isLinkSelected`
+predicate controls selection; include hover in that predicate if hovered links
+should glow too. Dashed 3D link halos retain the gaps between dashes.
+
+2D node, link, and arrow halos use gradients calibrated to the default 3D
+camera view. In 3D, perspective and camera distance change their projected
+screen size.
 
 ---
 
@@ -557,16 +621,24 @@ geometry/material graph remain caller-owned.
 
 ## Large-Graph Optimizations
 
-Configure 2D and 3D optimizations independently:
+Shared large-graph settings apply to both renderers. Put only 3D-specific
+instancing and caption-limit settings under `threeD.largeGraph`:
 
 ```typescript
 canvas.setConfig({
-  twoD: { largeGraph: { viewportPadding: 100, lowZoomThreshold: 0.4 } },
+  largeGraph: {
+    enabled: true,
+    viewportPadding: 100,
+    lowZoomThreshold: 0.4,
+    skipLabelsAtLowZoom: true,
+    skipArrowsAtLowZoom: true,
+    skipLinkLabelsAtLowZoom: true,
+  },
   threeD: { largeGraph: { maxLabeledElements: 1000, nodeInstancing: true } },
 });
 ```
 
-Both groups have these options:
+The shared `largeGraph` options are:
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
@@ -577,16 +649,18 @@ Both groups have these options:
 | `skipArrowsAtLowZoom` | `true` | Skip link arrowheads at low zoom |
 | `skipLinkLabelsAtLowZoom` | `true` | Skip link relationship labels at low zoom |
 
-In 2D, culling checks an axis-aligned node box extending `size + 2` world
-units from the center; outside captions are also considered. Custom 2D drawing
-callbacks must implement their own culling.
+In 2D, node bounds extend `size + 2` world units from the center, with outside
+captions also considered. The rendering check includes glow spread so visible
+glows are not clipped at the viewport edge; pointer hit areas are not enlarged
+by the glow. Custom 2D drawing callbacks must implement their own culling.
 
 `threeD.largeGraph.maxLabeledElements` defaults to `1000`, and
 `nodeInstancing` defaults to `true` for eligible opaque node bodies in graphs
-with at least 1,000 nodes. The 3D renderer also performs CPU-side frustum
-checks and low-zoom detail skipping. Three.js native frustum culling remains
-active even when `threeD.largeGraph.enabled` is `false`; neither form removes
-nodes or links from the simulation.
+with at least 1,000 nodes. When shared `largeGraph.enabled` is on, the 3D
+renderer also performs CPU-side frustum checks and low-zoom detail skipping.
+Three.js native frustum culling remains active even when the shared CPU-side
+optimizations are disabled; neither form removes nodes or links from the
+simulation.
 
 `canvas.threeD.getCullingStats()` reports frustum-visible and total counts
 for node bodies, node captions, links, and link labels, plus
@@ -629,7 +703,7 @@ const [line1, line2] = wrapTextForCircularNode(ctx, text, radius);
 2. **Static graphs** – Use a deterministic layout (`setLayout('tree')`) to avoid simulation overhead
 3. **Custom rendering** – Optimize 2D drawing callbacks and 3D object factories.
 4. **Viewport** – Save and restore 2D views through `canvas.twoD`, or 3D camera state through `canvas.threeD`.
-5. **Very large graphs** – Tune each mode's `largeGraph` options; 3D force layouts with at least 1,000 nodes use a worker by default.
+5. **Very large graphs** – Tune shared `largeGraph` options and 3D-specific instancing/caption settings; 3D force layouts with at least 1,000 nodes use a worker by default.
 
 ---
 
@@ -672,7 +746,7 @@ Requires support for Web Components (Custom Elements), ES Modules, Shadow DOM, a
     Yes. Call `await canvas.setDimension('3d')` to switch to WebGL rendering, or set `dimension: '3d'` in the configuration. The 3D renderer loads on first use; if it cannot start, the canvas falls back to 2D.
   </Accordion>
   <Accordion title="How do I visualize a large graph without slowing down the browser?">
-    Tune `twoD.largeGraph` or `threeD.largeGraph`, call `setAnimation(false)` once the layout settles, and consider a deterministic layout such as `tree` for static graphs. Each mode exposes culling diagnostics through its namespace.
+    Tune the shared `largeGraph` settings and `threeD.largeGraph` instancing/caption options, call `setAnimation(false)` once the layout settles, and consider a deterministic layout such as `tree` for static graphs. Each mode exposes culling diagnostics through its namespace.
   </Accordion>
   <Accordion title="How do I keep the user's zoom and position when I update the data?">
     In 2D, use `canvas.twoD.getViewport()` and `canvas.twoD.setViewport()`. In 3D, use `canvas.threeD.getCameraState()` and `canvas.threeD.setCameraState()`.
