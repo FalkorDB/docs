@@ -177,7 +177,7 @@ Renderer-specific operations use namespaces:
 | :--- | :--- |
 | `canvas.twoD.getGraph()` | Get the underlying 2D graph instance. |
 | `canvas.twoD.getViewport()` / `setViewport(viewport)` | Save or restore the 2D zoom and center. |
-| `canvas.twoD.getCullingStats()` | Get 2D bounds and visible and total node/link counts. |
+| `canvas.twoD.getCullingStats()` | Get 2D bounds and visible and total node/link counts. Explicitly hidden nodes and links are excluded from visible counts; totals include all graph items. |
 | `canvas.threeD.getGraph()` | Get the underlying 3D graph instance. |
 | `canvas.threeD.getCameraState()` / `setCameraState(state)` | Save or restore the 3D camera position, target, and up vector, including roll. |
 | `canvas.threeD.getCullingStats()` | Get 3D frustum counts; see [Large-Graph Optimizations](#large-graph-optimizations). |
@@ -313,9 +313,9 @@ to yellow (`[255, 234, 167]`), opacity `0.9`, spread `10`, spread scale `0.9`,
 and duration `10000` milliseconds. Spread is measured in 3D world units and
 projected onto the 2D screen at the current zoom. The selected halo is hidden
 during an expansion or collapse pulse and returns after the pulse; the
-selection border stays visible. In 3D, the selected-node halo scales with
-camera zoom, with its response bounded between `0.9×` and `1.5×`; frustum
-culling accounts for the camera-adjusted halo radius.
+selection border stays visible. Selected-node spread is normalized to the
+default node size of `9` and scales proportionally with `node.size` and graph
+zoom in both renderers. Expansion/collapse pulse sizing is unchanged.
 
 ```typescript
 canvas.setConfig({
@@ -487,7 +487,7 @@ Selected links and their arrowheads have a halo controlled by shared
 `linkStyle.selectedGlowColor` (default `[59, 130, 246]`),
 `selectedGlowOpacity` (default `0.8`), and `selectedGlowSpread` (default `6`
 3D world units, projected onto the 2D screen at the current zoom).
-The selected-link halo's zoom response is capped between `0.9×` and `1.5×`
+The selected-link halo's zoom response is capped between `1.25×` and `1.5×`
 in both dimensions. In 2D it retains its screen-space curve; in 3D it scales
 more gently with camera projection. The arrow halo follows the rounded arrow
 outline and joins the shaft glow with rounded ends. The `isLinkSelected`
