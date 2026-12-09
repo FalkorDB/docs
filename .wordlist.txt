@@ -389,6 +389,7 @@ HashMap
 hasLabels
 haversin
 healthcheck
+HexDocs
 hh
 highmem
 HLL
@@ -710,6 +711,7 @@ RedisGraph
 redisgraph
 RedisInsight
 redislite
+Redix
 regexGroups
 relationshipId
 relationshipTypes
