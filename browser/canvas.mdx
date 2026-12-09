@@ -313,7 +313,9 @@ to yellow (`[255, 234, 167]`), opacity `0.9`, spread `10`, spread scale `0.9`,
 and duration `10000` milliseconds. Spread is measured in 3D world units and
 projected onto the 2D screen at the current zoom. The selected halo is hidden
 during an expansion or collapse pulse and returns after the pulse; the
-selection border stays visible.
+selection border stays visible. In 3D, the selected-node halo scales with
+camera zoom, with its response bounded between `0.9×` and `1.5×`; frustum
+culling accounts for the camera-adjusted halo radius.
 
 ```typescript
 canvas.setConfig({
@@ -485,7 +487,7 @@ Selected links and their arrowheads have a halo controlled by shared
 `linkStyle.selectedGlowColor` (default `[59, 130, 246]`),
 `selectedGlowOpacity` (default `0.8`), and `selectedGlowSpread` (default `6`
 3D world units, projected onto the 2D screen at the current zoom).
-The selected-link halo's zoom response is capped between `0.65×` and `1.35×`
+The selected-link halo's zoom response is capped between `0.9×` and `1.5×`
 in both dimensions. In 2D it retains its screen-space curve; in 3D it scales
 more gently with camera projection. The arrow halo follows the rounded arrow
 outline and joins the shaft glow with rounded ends. The `isLinkSelected`
