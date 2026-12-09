@@ -90,7 +90,7 @@ A few writes do not go through that queue. Writes inside `MULTI`/`EXEC` and Lua 
 
 <Note>This section describes FalkorDB 6.4 and later.</Note>
 
-A write running beside reads builds on the version that was current when it started. If another write publishes first, the version it built on is out of date (**stale**). Publishing it would lose the other write's changes, so FalkorDB discards it and **runs the query again from the start** on the new version.
+A write running beside reads builds on the version that was current when it started. If another write publishes first, the version it built on is out of date (**stale**). Publishing it would lose the changes the other write made, so FalkorDB discards it and **runs the query again from the start** on the new version.
 
 In practice this happens when a `MULTI`/`EXEC` block, a Lua script or a `GRAPH.BULK` load writes to the same graph while a queued write is running. A background index build does not cause reruns: the build catches up on the writes instead.
 
