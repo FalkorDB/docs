@@ -314,8 +314,9 @@ and duration `10000` milliseconds. Spread is measured in 3D world units and
 projected onto the 2D screen at the current zoom. The selected halo is hidden
 during an expansion or collapse pulse and returns after the pulse; the
 selection border stays visible. Selected-node spread is normalized to the
-default node size of `9` and scales proportionally with `node.size` and graph
-zoom in both renderers. Expansion/collapse pulse sizing is unchanged.
+default node size of `9` and scales with `node.size` and graph zoom in both
+renderers; far-zoom growth is capped at `4×` the configured spread.
+Expansion/collapse pulse sizing is unchanged.
 
 ```typescript
 canvas.setConfig({
@@ -487,12 +488,13 @@ Selected links and their arrowheads have a halo controlled by shared
 `linkStyle.selectedGlowColor` (default `[59, 130, 246]`),
 `selectedGlowOpacity` (default `0.8`), and `selectedGlowSpread` (default `6`
 3D world units, projected onto the 2D screen at the current zoom).
-The selected-link halo's zoom response is capped between `1.25×` and `1.5×`
-in both dimensions. In 2D it retains its screen-space curve; in 3D it scales
-more gently with camera projection. The arrow halo follows the rounded arrow
-outline and joins the shaft glow with rounded ends. The `isLinkSelected`
-predicate controls selection; include hover in that predicate if hovered links
-should glow too. Dashed 3D link halos retain the gaps between dashes.
+The selected-link halo's zoom response is bounded between `1.25×` and `1.5×`.
+In 2D, shaft and arrow spread is also capped at `10%` of the rendered path
+length. In 3D, the halo scales more gently with camera projection and uses a
+single camera-facing ribbon spanning the shaft and arrow. The
+`isLinkSelected` predicate controls selection; include hover in that predicate
+if hovered links should glow too. Dashed 3D link halos retain the gaps between
+dashes.
 
 2D node, link, and arrow halos use gradients calibrated to the default 3D
 camera view. In 3D, perspective and camera distance change their projected
