@@ -1,0 +1,433 @@
+---
+title: "OpenClaw: Persistent Graph Memory for AI Assistants with FalkorDB"
+sidebarTitle: "OpenClaw"
+description: "Give OpenClaw automatic graph memory with the Mem0 plugin or add optional Graphiti MCP tools to save and search facts over time."
+---
+
+[OpenClaw](https://github.com/openclaw/openclaw) can search notes in `MEMORY.md` and `memory/*.md` with its
+built-in `memory-core` plugin. A graph adds explicit relationships between the people, projects, and events in
+those notes. For example, you can ask who took over a project and who managed it before the change.
+
+## Choosing an Integration Path
+
+Start with **[Mem0](#option-a-mem0-plugin)** for automatic memory. Add **[Graphiti over MCP](#option-b-graphiti-over-mcp)**
+if you want the agent to save and query time-sensitive facts without changing its memory plugin.
+
+| | Option A: Mem0 plugin | Option B: Graphiti over MCP |
+|---|---|---|
+| OpenClaw integration | Replaces `memory-core` in the memory slot | Adds tools alongside the current memory plugin |
+| When memory is used | Automatic recall and capture, plus explicit tools | When the agent calls a Graphiti tool |
+| What you run locally | `@falkordb/openclaw-mem0` and FalkorDB | A combined Graphiti MCP server and FalkorDB container |
+| How data is grouped | A `user_id` property in one graph | A group ID supplied on each write and search |
+
+You can use both. They do not synchronize: a fact stored by Mem0 does not appear in Graphiti unless you also
+send it to Graphiti. For background, see [Curing AI Amnesia](https://www.falkordb.com/blog/curing-ai-amnesia/).
+
+## Prerequisites
+
+- [Node.js](https://nodejs.org/) 24.16 or later within the 24.x line, or 26.1 or later. Use the latest patch release.
+- [Docker](https://docs.docker.com/get-docker/) for the local examples.
+- An OpenAI API key for embeddings and entity extraction in the examples. Mem0's [Platform Mode](#platform-mode)
+  uses a Mem0 API key instead for memory processing.
+- Optionally, `redis-cli` to inspect the Mem0 graph from the terminal.
+
+If OpenClaw isn't installed, follow the [OpenClaw installation guide](https://docs.openclaw.ai/install)
+and complete onboarding. On npm 12 or npm 11.16 and later, allow the OpenClaw install script:
+
+```bash
+npm install -g openclaw@latest --allow-scripts=openclaw
+openclaw onboard
+```
+
+Omit `--allow-scripts=openclaw` on npm 11.15 and earlier. For Graphiti alone, skip straight to
+[Option B](#option-b-graphiti-over-mcp). You don't need to install Mem0 or start a separate database.
+
+## Option A: Mem0 Plugin
+
+[`@falkordb/openclaw-mem0`](https://www.npmjs.com/package/@falkordb/openclaw-mem0) fills OpenClaw's memory slot with [Mem0](https://docs.mem0.ai), using FalkorDB as the graph store through the [`@falkordb/mem0`](https://www.npmjs.com/package/@falkordb/mem0) TypeScript library. A complete reference setup lives in [FalkorDB/openclaw-mem0-demo](https://github.com/FalkorDB/openclaw-mem0-demo).
+
+### Architecture
+
+```mermaid
+flowchart LR
+  A[OpenClaw agent] --> B["@falkordb/openclaw-mem0"]
+  B --> C[Mem0 SDK]
+  C --> D[FalkorDB]
+  C --> E[OpenAI]
+```
+
+| Component | Role |
+|---|---|
+| **OpenClaw** | The agent runtime and chat interface |
+| **`@falkordb/openclaw-mem0`** | Memory-slot plugin: auto-recall, auto-capture, and five memory tools |
+| **Mem0 SDK** | Extracts, stores, and retrieves facts |
+| **`@falkordb/mem0`** | FalkorDB graph store for Mem0, bundled with the plugin |
+| **FalkorDB** | Stores entity relationships, tagged with a `user_id` property |
+| **OpenAI** | Embeddings for semantic search and an LLM for entity extraction |
+
+On every turn the plugin **recalls** before the agent answers, injecting relevant memories, and **captures** afterwards, extracting new entities and relationships into the graph under the session's effective `user_id`. For the main agent that is the `userId` you configure; a named agent gets `<userId>:agent:<agentId>` instead, and sub-agent sessions are skipped entirely so the main agent captures the consolidated result.
+
+### Running FalkorDB
+
+For open-source mode, choose a local container or a FalkorDB Cloud instance. For [Platform Mode](#platform-mode),
+skip the database setup and [install the plugin](#install-the-mem0-plugin).
+
+<Tabs>
+  <Tab title="Local Docker">
+    ```bash
+    docker run -d --name falkordb \
+      -p 127.0.0.1:6379:6379 -p 127.0.0.1:3000:3000 \
+      -v falkordb_data:/var/lib/falkordb/data \
+      falkordb/falkordb:latest
+    docker exec falkordb redis-cli PING
+    # PONG
+    ```
+
+    The named volume keeps persisted data across container recreation. Port `6379` serves the database and
+    `3000` serves the [FalkorDB Browser](/browser). Both bind to `127.0.0.1` because the database has no
+    authentication by default.
+  </Tab>
+  <Tab title="FalkorDB Cloud">
+    Create an instance at [app.falkordb.cloud](https://app.falkordb.cloud). Replace the placeholders with
+    your instance details and enter the password when prompted:
+
+    ```bash
+    redis-cli -h <host> -p <port> --user <username> --askpass PING
+    # PONG
+    ```
+
+    For TLS-enabled instances, add `--tls` to `redis-cli` commands. The Mem0 adapter shown below does not
+    support TLS-only endpoints. Use the local example instead if your instance requires TLS.
+  </Tab>
+</Tabs>
+
+### Install the Mem0 Plugin
+
+```bash
+openclaw plugins install @falkordb/openclaw-mem0
+openclaw plugins list
+# @falkordb/openclaw-mem0
+```
+
+### Configure the Plugin
+
+Edit `~/.openclaw/openclaw.json` and merge the block below into your existing configuration. Setting `plugins.slots.memory` is what replaces OpenClaw's default `memory-core` with the FalkorDB-backed plugin.
+
+```json
+{
+  "gateway": { "mode": "local" },
+  "plugins": {
+    "slots": { "memory": "openclaw-mem0" },
+    "entries": {
+      "openclaw-mem0": {
+        "enabled": true,
+        "config": {
+          "mode": "open-source",
+          "userId": "alice",
+          "autoRecall": true,
+          "autoCapture": true,
+          "enableGraph": true,
+          "topK": 5,
+          "searchThreshold": 0.3,
+          "oss": {
+            "embedder": {
+              "provider": "openai",
+              "config": { "model": "text-embedding-3-small" }
+            },
+            "vectorStore": {
+              "provider": "memory",
+              "config": { "dimension": 1536 }
+            },
+            "graphStore": {
+              "provider": "falkordb",
+              "config": {
+                "host": "localhost",
+                "port": 6379,
+                "graphName": "mem0"
+              }
+            },
+            "llm": {
+              "provider": "openai",
+              "config": { "model": "gpt-4o-mini" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Graph names come from `graphStore.config.graphName` alone, so the `mem0` above is the whole name. `@falkordb/mem0` selects that one graph at startup and separates users with a `user_id` property on every node, rather than giving each user a graph. The `userId` you set is the value written to that property.
+
+<Warning>
+`userId` is static gateway configuration, not a per-speaker identity. On a shared gateway, people talking to the same agent share its automatic recall and capture scope. Use a gateway per person to separate automatic memory. An agent can pass an explicit `userId` to `memory_search` and `memory_store` to scope those calls, but that does not change automatic recall or capture.
+
+The one value the plugin does derive is per agent, not per person: a named agent captures under `<userId>:agent:<agentId>`, while the main agent uses `userId` unchanged and sub-agent sessions are skipped. So `alice` covers the main agent, and a `research` agent writes `alice:agent:research`.
+</Warning>
+
+<Warning>
+The `memory` vector store above keeps embeddings in the gateway process, so they are **lost on every restart** and semantic recall has to re-embed from scratch. Your entities and relationships are safe either way, because those live in FalkorDB, but for anything beyond a trial set `oss.vectorStore.provider` to a persistent backend such as `qdrant` or `chroma` and give it `host`, `port`, and `collectionName` in `oss.vectorStore.config`.
+</Warning>
+
+To use FalkorDB Cloud, replace the `graphStore` config with your instance details:
+
+```json
+"graphStore": {
+  "provider": "falkordb",
+  "config": {
+    "host": "your-instance.falkordb.cloud",
+    "port": 6379,
+    "username": "default",
+    "password": "your-password",
+    "graphName": "mem0"
+  }
+}
+```
+
+Percent-encode the username and password separately if either contains URL-reserved characters. For example, enter
+`p%40ss%23word` for the password `p@ss#word`. This version of the adapter inserts credentials directly into a Redis
+URL. Keep the original credentials for `redis-cli`.
+
+<Warning>
+`@falkordb/mem0@0.2.0` builds a `redis://` connection string and has no TLS option. If your instance
+requires TLS, use the [local container](#running-falkordb) instead.
+</Warning>
+
+### Set Your API Key and Restart
+
+The plugin needs an LLM key for embeddings and entity extraction:
+
+```bash
+export OPENAI_API_KEY="sk-your-key-here"
+```
+
+Make the key available to the gateway process. If the gateway runs as a service, configure its environment
+and run `openclaw gateway restart`. To run the gateway in the foreground instead, stop any existing gateway
+before starting it:
+
+```bash
+openclaw gateway --port 18789 --verbose
+```
+
+### Chat and Verify
+
+```bash
+openclaw agent --local --session-id demo --message "I'm a software engineer who loves Rust and hiking"
+openclaw agent --local --session-id demo --message "Recommend me a weekend project"
+```
+
+The second response should draw on the first message. You can also query memory directly:
+
+```bash
+openclaw mem0 search "what languages does the user know"
+openclaw mem0 stats
+```
+
+### Platform Mode
+
+To use Mem0's managed cloud rather than self-hosting the memory engine, switch the plugin to platform mode. Sign up at [app.mem0.ai](https://app.mem0.ai), create an API key, and export it in the environment the gateway runs in:
+
+```bash
+export MEM0_API_KEY="your-mem0-api-key"
+```
+
+Then switch the plugin over. Keep `enableGraph` on so entity relationships are still built:
+
+```json
+{
+  "plugins": {
+    "slots": { "memory": "openclaw-mem0" },
+    "entries": {
+      "openclaw-mem0": {
+        "enabled": true,
+        "config": {
+          "mode": "platform",
+          "apiKey": "${MEM0_API_KEY}",
+          "userId": "alice",
+          "enableGraph": true
+        }
+      }
+    }
+  }
+}
+```
+
+The slot assignment is repeated here deliberately. Platform mode changes only the `config` block; drop `plugins.slots.memory` and OpenClaw falls back to `memory-core` with the entry enabled but unused.
+
+<Note>
+Platform mode uses Mem0 Cloud's own graph layer, so it needs neither a FalkorDB instance nor your own LLM provider key — Mem0 performs extraction and embedding server-side. Use the open-source mode shown above when you want the relationships stored in your own FalkorDB instance.
+</Note>
+
+### Agent Memory Tools
+
+Beyond automatic recall and capture, the plugin exposes five tools the agent can call during a conversation:
+
+| Tool | Description |
+|---|---|
+| `memory_search` | Search memories with a natural language query |
+| `memory_store` | Explicitly save a fact, session-scoped or long-term |
+| `memory_list` | List all stored memories for a user |
+| `memory_get` | Retrieve a specific memory by ID |
+| `memory_forget` | Delete a memory by ID or by query |
+
+### Memory Scopes
+
+| Scope | Behavior |
+|---|---|
+| **Session, short-term** | Auto-captured during the current conversation |
+| **User, long-term** | Persists across every session for that user |
+
+Auto-recall searches both scopes and presents long-term memories first.
+
+### Inspect the Graph
+
+<Note>
+This applies to open-source mode, where the graph lives in your FalkorDB instance. In [Platform Mode](#platform-mode) there is no `mem0` graph to open, because memory is stored in Mem0 Cloud — browse it from the [Mem0 dashboard](https://app.mem0.ai) instead.
+</Note>
+
+For a local container, open the [FalkorDB Browser](/browser) at [http://localhost:3000](http://localhost:3000); for FalkorDB Cloud, use the Browser in [app.falkordb.cloud](https://app.falkordb.cloud). Select the graph `mem0`, substituting your own `graphName` if you changed it, and run:
+
+```cypher
+MATCH (n) RETURN DISTINCT n.user_id
+```
+
+That lists the IDs actually in use, which is worth doing first: a named agent writes `alice:agent:research` rather than `alice`. Then filter on one of them:
+
+```cypher
+MATCH (a)-[r]->(b) WHERE a.user_id = 'alice' RETURN a, r, b
+```
+
+You should see extracted entities such as people, technologies, and hobbies, joined by the relationships between them. Drop the `WHERE` clause to see every ID's memories at once. The same check from the terminal — `GRAPH.LIST` prints the real graph name:
+
+<CodeGroup>
+
+```bash Local container
+redis-cli -h localhost -p 6379
+
+GRAPH.LIST
+GRAPH.QUERY mem0 "MATCH (n) RETURN DISTINCT n.user_id"
+GRAPH.QUERY mem0 "MATCH (n) WHERE n.user_id = 'alice' RETURN n.name LIMIT 10"
+GRAPH.QUERY mem0 "MATCH (a)-[r]->(b) WHERE a.user_id = 'alice' RETURN a.name, type(r), b.name"
+```
+
+```bash FalkorDB Cloud
+redis-cli -h <host> -p <port> --user <username> --askpass
+
+GRAPH.LIST
+GRAPH.QUERY mem0 "MATCH (n) RETURN DISTINCT n.user_id"
+GRAPH.QUERY mem0 "MATCH (n) WHERE n.user_id = 'alice' RETURN n.name LIMIT 10"
+GRAPH.QUERY mem0 "MATCH (a)-[r]->(b) WHERE a.user_id = 'alice' RETURN a.name, type(r), b.name"
+```
+
+</CodeGroup>
+
+## Option B: Graphiti over MCP
+
+[Graphiti](/agentic-memory/graphiti) builds a temporal knowledge graph from episodes, such as messages or
+project updates. Connect its [Model Context Protocol (MCP) server](/agentic-memory/graphiti-mcp-server) to
+OpenClaw to let the agent add episodes and search relationships. Leave `plugins.slots.memory` unchanged.
+Connecting the server alone does **not** save every conversation or recall facts before every reply.
+
+<Warning>
+The [Graphiti MCP server](https://github.com/getzep/graphiti/tree/main/mcp_server) is an experimental reference
+implementation without authentication or authorization. Use it only for local testing with trusted clients
+and non-sensitive data. Group IDs organize data; they do not restrict who can read or change it.
+</Warning>
+
+### Start Graphiti with FalkorDB
+
+On the machine running the OpenClaw gateway, set `OPENAI_API_KEY` in your shell using your secret manager.
+The combined image includes FalkorDB. This example publishes only the MCP port and uses a separate data
+volume, so it can run alongside Option A without sharing its graph or host ports.
+
+```bash
+docker run -d --name openclaw-graphiti \
+  -p 127.0.0.1:8000:8000 \
+  -e OPENAI_API_KEY \
+  -e BROWSER=0 \
+  -v openclaw_graphiti_data:/var/lib/falkordb/data \
+  zepai/knowledge-graph-mcp:1.1.5
+```
+
+Once the server starts, check its health:
+
+```bash
+curl -fsS http://127.0.0.1:8000/health
+```
+
+### Connect OpenClaw
+
+Register the server with [OpenClaw's MCP client](https://docs.openclaw.ai/tools/mcp). The filter exposes
+only the two tools used below, not administrative tools such as `clear_graph`.
+
+```bash
+openclaw mcp add graphiti \
+  --url http://127.0.0.1:8000/mcp/ \
+  --transport streamable-http \
+  --include 'add_memory,search_memory_facts'
+openclaw mcp doctor graphiti --probe
+```
+
+Check that the probe succeeds. If you run the gateway inside a container, `127.0.0.1` refers to that
+container. Put the gateway and Graphiti on a private Docker network and use the Graphiti container name
+instead of `127.0.0.1`.
+
+### Verify a Write and Search
+
+Ask your OpenClaw agent:
+
+> Use Graphiti's `add_memory` tool with `group_id` set to `openclaw_demo`, `name` set to `Project update`,
+> and `episode_body` set to "On June 1, 2026, Mira took over Project Cedar from Sam."
+
+Graphiti processes episodes asynchronously. Once processing finishes, start a new conversation and ask:
+
+> Use Graphiti's `search_memory_facts` tool with `group_ids` set to `["openclaw_demo"]` and the query
+> "Who took over Project Cedar?"
+
+Check the tool result for a fact linking Mira to Project Cedar. An answer from chat history alone does not
+confirm that Graphiti stored the episode. Use the same group on the write (`group_id`) and read (`group_ids`).
+
+## Troubleshooting
+
+### Mem0
+
+- **Plugin not loading:** Run `openclaw plugins list` and check that `plugins.slots.memory` is `openclaw-mem0`.
+- **No memories:** Check `openclaw mem0 stats` and the gateway's `OPENAI_API_KEY` or `MEM0_API_KEY`, depending
+  on the mode. If the graph contains data, [check the effective user ID](#inspect-the-graph) before lowering
+  `searchThreshold` or raising `topK`.
+- **People share memories:** Automatic memory is scoped to the configured user and agent, not each speaker.
+  See [Configure the Plugin](#configure-the-plugin).
+
+### Graphiti
+
+- **Cannot connect:** Check `docker logs openclaw-graphiti`, the health endpoint, and the `/mcp/` URL from
+  the gateway's network. Run `openclaw mcp doctor graphiti --probe` again.
+- **Tools missing:** Run `openclaw mcp probe graphiti` to check the server's tool names. Check the MCP
+  filter and your agent's tool policy. Registering a server does not override that policy.
+- **Search returns no facts:** Check the group ID, then inspect the server logs for extraction or embedding
+  errors. The Graphiti container needs its own copy of `OPENAI_API_KEY`; setting it only in OpenClaw is not enough.
+
+## Next Steps
+
+- Explore the [OpenClaw and Mem0 demo](https://github.com/FalkorDB/openclaw-mem0-demo).
+- Read about the [Python Mem0 integration](/agentic-memory/mem0), which uses per-user graphs.
+- See the [Graphiti MCP server guide](/agentic-memory/graphiti-mcp-server) for more configuration options.
+- Learn how [Graphiti](/agentic-memory/graphiti) tracks changing relationships over time.
+
+## Frequently Asked Questions
+
+<AccordionGroup>
+  <Accordion title="Can I use Graphiti without Mem0?">
+    Yes. Connect Graphiti over MCP and keep OpenClaw's built-in `memory-core` plugin. Graphiti is an additional
+    set of tools, not a replacement for the memory slot.
+  </Accordion>
+  <Accordion title="Does Graphiti automatically capture every turn?">
+    No. The agent must call `add_memory` to save an episode. For automatic capture and recall, use the
+    [Mem0 plugin](#option-a-mem0-plugin).
+  </Accordion>
+  <Accordion title="Do I need a Mem0 Cloud account?">
+    No. Mem0's open-source mode and Graphiti both work with local FalkorDB. Only Mem0's
+    [Platform Mode](#platform-mode) requires a Mem0 Cloud account and stores memory there instead of FalkorDB.
+  </Accordion>
+</AccordionGroup>
