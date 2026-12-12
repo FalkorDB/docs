@@ -137,7 +137,7 @@ const result = await graph.query(`MATCH (r:Rider)-[:rides]->(t:Team)
                             WHERE t.name = $name RETURN r.name`, 
                             {params: {name: 'Yamaha'}})
 
-console.log(result) // Valentino Rossi
+console.log(result.data) // [ { 'r.name': 'Valentino Rossi' } ]
 
 console.log(await db.list())
 console.log(await db.info())
@@ -186,6 +186,7 @@ public class FalkorDBExample {
 
 ```rust Rust
 use falkordb::{FalkorClientBuilder, FalkorConnectionInfo};
+use futures::StreamExt;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -203,7 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut graph = client.select_graph("MotoGP");
 
     // Clear out this graph in case you've run this script before.
-    graph.delete().await?;
+    let _ = graph.delete().await;
 
     graph
         .query(
@@ -225,8 +226,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .execute()
         .await?;
 
-    for node in nodes.data.by_ref() {
-        println!("{:?}", node);
+    // `nodes.data` is a `RowStream` (a `futures::Stream`), not a synchronous
+    // `Iterator`, so draining it needs `.next().await` rather than a plain `for` loop.
+    while let Some(row) = nodes.data.next().await {
+        println!("{:?}", row?);
     }
 
     // Query how many riders represent team Ducati?
@@ -235,8 +238,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .execute()
         .await?;
 
-    for node in nodes.data.by_ref() {
-        println!("{:?}", node);
+    while let Some(row) = nodes.data.next().await {
+        println!("{:?}", row?);
     }
 
     Ok(())
@@ -268,6 +271,12 @@ $ redis-cli -h localhost -p 6379
 ```
 
 </CodeGroup>
+
+<Note>
+The JavaScript examples use the `falkordb` 7.0 API. For all breaking changes when upgrading from v6, including
+query replies (`metadata` to `stats`), query parameter validation, vector-index options, and replica reads, see the
+[v6-to-v7 migration guide](https://github.com/FalkorDB/falkordb-ts/blob/7.0.0/MIGRATION.md).
+</Note>
 
 For additional demos please visit [Demos](https://github.com/FalkorDB/demos).
 
@@ -303,13 +312,13 @@ See the [Bulk Loader documentation](/integration/bulk-loader) for the full refer
 
 ## License
 
-FalkorDB is licensed under the [the Server Side Public License v1 (SSPLv1)](https://github.com/FalkorDB/FalkorDB/blob/master/LICENSE.txt).
+Unless otherwise noted, FalkorDB is available under either SSPLv1 or AGPLv3, at your option. See [FalkorDB Licensing](/references/license) for details.
 
 ## Frequently Asked Questions
 
 <AccordionGroup>
   <Accordion title="What is FalkorDB and how does it differ from other graph databases?">
-    FalkorDB is a high-performance graph database built as a Redis module. Unlike traditional graph databases, it uses a sparse adjacency matrix representation (based on GraphBLAS) for efficient storage and fast traversals. It supports **OpenCypher** queries, both RESP and Bolt protocols, and provides built-in GraphRAG capabilities for GenAI applications.
+    FalkorDB is a high-performance graph database built as a module for Valkey or Redis 8.0.0 or later. Unlike traditional graph databases, it uses a sparse adjacency matrix representation (based on GraphBLAS) for efficient storage and fast traversals. It supports **OpenCypher** queries, both RESP and Bolt protocols, and provides built-in GraphRAG capabilities for GenAI applications.
   </Accordion>
   <Accordion title="What are the main use cases for FalkorDB?">
     FalkorDB excels at use cases involving complex, interconnected data: social networks, recommendation engines, knowledge graphs, fraud detection, and **GraphRAG for GenAI applications**. Its low-latency design makes it ideal for real-time and interactive user environments.

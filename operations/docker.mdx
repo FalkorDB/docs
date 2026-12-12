@@ -6,6 +6,15 @@ description: "Run FalkorDB with Docker and Docker Compose, covering the falkordb
 
 This guide covers how to run FalkorDB using Docker and Docker Compose, providing flexible deployment options for both development and production environments.
 
+<Note>
+  The examples below use `latest` for convenience. For production, replace
+  `latest` with a tested release tag in `x.y.z` form, such as
+  `falkordb/falkordb-server:x.y.z`, or pin an image digest.
+  Review [Upgrades, Downgrades, and
+  Compatibility](/operations/upgrades-downgrades-compatibility) before changing
+  the image used with an existing data volume.
+</Note>
+
 ## Docker Images
 
 FalkorDB provides two main Docker images:
@@ -14,14 +23,14 @@ FalkorDB provides two main Docker images:
 - **Includes**: FalkorDB server + FalkorDB Browser
 - **Use case**: Development, quick start, interactive exploration
 - **Ports**: 
-  - `6379` - Redis/FalkorDB server
+  - `6379` - FalkorDB server (Valkey or Redis)
   - `3000` - FalkorDB Browser UI
 
 ### 2. `falkordb/falkordb-server`
 - **Includes**: FalkorDB server only
 - **Use case**: Production deployments, lighter footprint
 - **Ports**: 
-  - `6379` - Redis/FalkorDB server
+  - `6379` - FalkorDB server (Valkey or Redis)
 
 ### 3. `falkordb/falkordb-browser`
 - **Includes**: FalkorDB Browser UI only
@@ -29,6 +38,19 @@ FalkorDB provides two main Docker images:
 - **Ports**: 
   - `3000` - FalkorDB Browser UI
 - **Configuration**: Requires `FALKORDB_URL` environment variable to connect to a FalkorDB server
+
+### Valkey and Redis variants
+
+Each server image ships either [Valkey](https://valkey.io/) or Redis. FalkorDB
+6.2's `latest` image runs Valkey 9.2; use `latest-redis` to run Redis 8.10.2. Older
+images, including `6.0.4` and `4.x` releases, run Redis. See [Redis and
+Valkey](/operations/redis-and-valkey) for details.
+
+<Warning>
+  Valkey cannot normally load RDB save files written by Redis 7.4 and later.
+  Before you run a Valkey image on an existing Redis volume, see [Redis and
+  Valkey](/operations/redis-and-valkey#moving-a-data-volume-from-redis-to-valkey).
+</Warning>
 
 ## Quick Start with Docker
 
@@ -118,7 +140,7 @@ services:
       - REDIS_ARGS=--requirepass ${FALKORDB_PASSWORD:-falkordb} --appendonly yes
       - FALKORDB_ARGS=THREAD_COUNT 8 TIMEOUT_MAX 30000
     volumes:
-      - falkordb_data:/data
+      - falkordb_data:/var/lib/falkordb/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -154,7 +176,7 @@ services:
       - REDIS_ARGS=--requirepass falkordb
       - FALKORDB_ARGS=THREAD_COUNT 4
     volumes:
-      - falkordb_data:/data
+      - falkordb_data:/var/lib/falkordb/data
     restart: unless-stopped
     networks:
       - falkordb-network
@@ -201,7 +223,7 @@ services:
       # FalkorDB Configuration
       - FALKORDB_ARGS=THREAD_COUNT 8 CACHE_SIZE 50 TIMEOUT_MAX 60000 TIMEOUT_DEFAULT 30000 QUERY_MEM_CAPACITY 104857600
     volumes:
-      - falkordb_data:/data
+      - falkordb_data:/var/lib/falkordb/data
       - ./falkordb-config:/etc/falkordb
     restart: unless-stopped
     healthcheck:
@@ -262,15 +284,21 @@ docker-compose exec falkordb redis-cli
 
 ## Environment Variables
 
-### REDIS_ARGS
-Pass arguments directly to the Redis server:
+### REDIS_ARGS and VALKEY_ARGS
+Pass arguments directly to the server. Use `REDIS_ARGS` on a Redis image and
+`VALKEY_ARGS` on a Valkey image:
 
 ```yaml
 environment:
   - REDIS_ARGS=--requirepass mypassword --maxmemory 1gb --appendonly yes
 ```
 
-Common Redis arguments:
+If the variable for the image's own server is unset, empty, or only whitespace,
+the image falls back to the other one, so `REDIS_ARGS` also works on a Valkey
+image. The two are never combined, and an option the server does not recognize
+stops it from starting.
+
+Common server arguments (supported by both Redis and Valkey):
 - `--requirepass <password>` - Set authentication password
 - `--appendonly yes` - Enable AOF persistence
 - `--appendfsync everysec` - AOF sync frequency
@@ -289,6 +317,12 @@ See the [Configuration](/getting-started/configuration) page for all available F
 
 ## Data Persistence
 
+FalkorDB stores its data in `/var/lib/falkordb/data` inside the container. Mount your volume at that path.
+
+<Warning>
+Do not mount at `/data` on current images. In 6.0 images, `/data` is a link to `/var/lib/falkordb/data`, so it still works. In v4.10 to v4.22 images, including `latest-alpine`, `/data` is a separate empty folder. A volume there saves nothing, and your graphs are lost when the container is recreated. Images v4.8 and older are the exception. They store data in `/data`, so mount there.
+</Warning>
+
 ### Using Named Volumes
 
 Named volumes are the recommended approach for data persistence:
@@ -298,7 +332,7 @@ services:
   falkordb:
     image: falkordb/falkordb-server:latest
     volumes:
-      - falkordb_data:/data
+      - falkordb_data:/var/lib/falkordb/data
 
 volumes:
   falkordb_data:
@@ -313,7 +347,7 @@ services:
   falkordb:
     image: falkordb/falkordb-server:latest
     volumes:
-      - ./falkordb-data:/data
+      - ./falkordb-data:/var/lib/falkordb/data
 ```
 
 Create the directory first:
@@ -396,7 +430,7 @@ services:
 2. **Enable Persistence**: Always use volumes for production data:
    ```yaml
    volumes:
-     - falkordb_data:/data
+     - falkordb_data:/var/lib/falkordb/data
    ```
 
 3. **Set Resource Limits**: Prevent resource exhaustion:
@@ -433,10 +467,9 @@ services:
    - Development: `falkordb/falkordb` (with browser)
    - Production: `falkordb/falkordb-server` (server only)
 
-7. **Use Specific Tags**: Pin to specific versions for stability:
-   ```yaml
-   image: falkordb/falkordb-server:4.0.0
-   ```
+7. **Use Specific Tags**: The examples use `latest` for convenience. For
+   production stability, replace it with a tested release tag in `x.y.z` form or
+   pin an image digest.
 
 ## Troubleshooting
 
@@ -483,12 +516,16 @@ docker-compose config
 - Configure a [Cluster](/operations/cluster) for scalability
 - Review [Configuration](/getting-started/configuration) options
 - Deploy to [Kubernetes](/operations/k8s-support) for orchestration
+- Choose between [Redis and Valkey](/operations/redis-and-valkey) images
 
 ## Frequently Asked Questions
 
 <AccordionGroup>
   <Accordion title="What is the difference between falkordb/falkordb and falkordb/falkordb-server images?">
     The `falkordb/falkordb` image includes both the FalkorDB server and the Browser UI (ports 6379 and 3000). The `falkordb/falkordb-server` image includes only the server (port 6379), making it lighter for production use.
+  </Accordion>
+  <Accordion title="Do the FalkorDB images run Redis or Valkey?">
+    FalkorDB 6.2's `latest` image runs Valkey 9.2; `latest-redis` runs Redis 8.10.2. See [Redis and Valkey](/operations/redis-and-valkey).
   </Accordion>
   <Accordion title="How do I set a password for FalkorDB in Docker?">
     Pass `--requirepass <password>` via the `REDIS_ARGS` environment variable: `-e REDIS_ARGS='--requirepass mypassword'`. For Docker Compose, add it to the environment section.

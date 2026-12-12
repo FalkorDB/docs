@@ -10,7 +10,7 @@ This guide will walk you through setting up FalkorDB, modeling a social network 
 
 ## Prerequisites
 
-> **Minimum Redis version:** FalkorDB requires **Redis 8.0.0 or later**. Earlier versions (including the Redis 7.x series) are not supported. If you are self-hosting, make sure to upgrade Redis before installing or upgrading FalkorDB.
+> **Supported servers:** FalkorDB 6.2 runs as a module on **[Valkey](https://valkey.io/)** or **Redis 8.0.0 or later**. Redis 7.x is not supported with FalkorDB 6.2. For older FalkorDB releases, check the requirements for that release. See [Redis and Valkey](/operations/redis-and-valkey) to choose a server.
 
 1. **FalkorDB Instance**: Set up FalkorDB (on-prem or cloud).
 
@@ -239,12 +239,12 @@ System.out.println("Graph created successfully!");
 
 ```rust Rust
 let create_query = r#"
-CREATE (alice:User {id: 1, name: \"Alice\", email: \"alice@example.com\"})
-CREATE (bob:User {id: 2, name: \"Bob\", email: \"bob@example.com\"})
-CREATE (charlie:User {id: 3, name: \"Charlie\", email: \"charlie@example.com\"})
+CREATE (alice:User {id: 1, name: "Alice", email: "alice@example.com"})
+CREATE (bob:User {id: 2, name: "Bob", email: "bob@example.com"})
+CREATE (charlie:User {id: 3, name: "Charlie", email: "charlie@example.com"})
 
-CREATE (post1:Post {id: 101, content: \"Hello World!\", date: 1701388800})
-CREATE (post2:Post {id: 102, content: \"Graph Databases are awesome!\", date: 1701475200})
+CREATE (post1:Post {id: 101, content: "Hello World!", date: 1701388800})
+CREATE (post2:Post {id: 102, content: "Graph Databases are awesome!", date: 1701475200})
 
 CREATE (alice)-[:FRIENDS_WITH {since: 1640995200}]->(bob)
 CREATE (bob)-[:FRIENDS_WITH {since: 1684108800}]->(charlie)
@@ -252,7 +252,7 @@ CREATE (alice)-[:CREATED {time: 1701388800}]->(post1)
 CREATE (bob)-[:CREATED {time: 1701475200}]->(post2)
 "#;
 
-graph.query(create_query).execute().await?;
+graph.query(create_query).execute().expect("Failed to create graph");
 println!("Graph created successfully!");
 ```
 
@@ -285,7 +285,9 @@ RETURN friend.name AS Friend
 `;
 const result = await graph.roQuery(query);
 console.log("Alice's friends:");
-for (const record of result) {
+// Query results are returned on the `data` array; each row is an object
+// keyed by the RETURN aliases (here, `Friend`).
+for (const record of result.data) {
   console.log(record["Friend"]);
 }
 ```
@@ -298,20 +300,23 @@ RETURN friend.name AS Friend
 ResultSet result = graph.readOnlyQuery(query);
 System.out.println("Alice's friends:");
 for (Record record : result) {
-    System.out.println(record.get("Friend"));
+    // Record exposes values via getValue(...), not get(...)
+    System.out.println(record.getValue("Friend"));
 }
 ```
 
 ```rust Rust
 let query = r#"
-MATCH (alice:User {name: \"Alice\"})-[:FRIENDS_WITH]->(friend)
+MATCH (alice:User {name: "Alice"})-[:FRIENDS_WITH]->(friend)
 RETURN friend.name AS Friend
 "#;
-let result = graph.ro_query(query).execute().await?;
+let result = graph.ro_query(query).execute().expect("Failed to run query");
 
 println!("Alice's friends:");
-for record in result.data.by_ref() {
-    println!("{}", record["Friend"]);
+for row in result.data {
+    let row = row.expect("row failed to parse");
+    let friend: String = row.try_get("Friend").expect("Friend column");
+    println!("{friend}");
 }
 ```
 
@@ -342,7 +347,9 @@ RETURN post.content AS PostContent
 `;
 const result = await graph.roQuery(query);
 console.log("Posts created by Bob:");
-for (const record of result) {
+// Query results are returned on the `data` array; each row is an object
+// keyed by the RETURN aliases (here, `PostContent`).
+for (const record of result.data) {
   console.log(record["PostContent"]);
 }
 ```
@@ -355,19 +362,22 @@ RETURN post.content AS PostContent
 ResultSet result = graph.readOnlyQuery(query);
 System.out.println("Posts created by Bob:");
 for (Record record : result) {
-    System.out.println(record.get("PostContent"));
+    // Record exposes values via getValue(...), not get(...)
+    System.out.println(record.getValue("PostContent"));
 }
 ```
 
 ```rust Rust
 let query = r#"
-MATCH (bob:User {name: \"Bob\"})-[:CREATED]->(post:Post)
+MATCH (bob:User {name: "Bob"})-[:CREATED]->(post:Post)
 RETURN post.content AS PostContent
 "#;
-let result = graph.ro_query(query).execute().await?;
+let result = graph.ro_query(query).execute().expect("Failed to run query");
 println!("Posts created by Bob:");
-for record in result.data.by_ref() {
-    println!("{}", record["PostContent"]);
+for row in result.data {
+    let row = row.expect("row failed to parse");
+    let content: String = row.try_get("PostContent").expect("PostContent column");
+    println!("{content}");
 }
 ```
 
@@ -393,10 +403,10 @@ For questions or support, visit our [community forums](https://www.falkordb.com/
 
 <AccordionGroup>
   <Accordion title="What are the minimum requirements to run FalkorDB?">
-    FalkorDB requires **Redis 8.0.0 or later**. The quickest setup is via Docker: `docker run -p 6379:6379 -p 3000:3000 --rm falkordb/falkordb:latest`. Alternatively, use [FalkorDB Cloud](https://app.falkordb.cloud) to skip local setup entirely.
+    FalkorDB 6.2 requires **Redis 8.0.0 or later**, or **Valkey**. The quickest setup is via Docker: `docker run -p 6379:6379 -p 3000:3000 --rm falkordb/falkordb:latest`. Alternatively, use [FalkorDB Cloud](https://app.falkordb.cloud) to skip local setup entirely.
   </Accordion>
-  <Accordion title="Do I need to install Redis separately?">
-    No. The official FalkorDB Docker images include everything needed. If you are self-hosting without Docker, you must install Redis 8.0.0+ separately and load the FalkorDB module. Earlier Redis versions (including 7.x) are **not supported**.
+  <Accordion title="Do I need to install Redis or Valkey separately?">
+    No. The FalkorDB 6.2 Docker images include everything needed: `latest` bundles Valkey 9.2 and `latest-redis` bundles Redis 8.10.2. If you are self-hosting without Docker, install Valkey or Redis 8.0.0+ and load a compatible FalkorDB module. See [Redis and Valkey](/operations/redis-and-valkey).
   </Accordion>
   <Accordion title="Which client libraries can I use with FalkorDB?">
     FalkorDB has official clients for **Python**, **Node.js**, **Java**, **Rust**, **Go**, **PHP**, and **C#**. Install them via pip, npm, Maven, Cargo, or the respective package managers. See the [Client Libraries](/getting-started/clients) page for full details.
