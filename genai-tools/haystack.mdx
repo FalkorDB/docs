@@ -8,10 +8,10 @@ description: "Store Haystack documents and their relationships in FalkorDB, then
 
 ## Installation
 
-Use Python 3.11 or later. This quickstart uses the API in `falkordb-haystack` 2.2.0:
+Use Python 3.11 or later. Install the integration version used in this quickstart:
 
 ```bash
-python -m pip install falkordb-haystack
+python -m pip install falkordb-haystack==2.2.0
 ```
 
 If you don't already have a FalkorDB instance, start one locally with Docker. This command exposes the database only on your machine:
@@ -92,7 +92,7 @@ All three retrievers work with `FalkorDBDocumentStore` and return Haystack docum
 | Retriever | Use it when |
 | --- | --- |
 | `FalkorDBCypherRetriever` | You know the graph pattern to match, such as a citation or a multi-hop relationship. |
-| `FalkorDBEmbeddingRetriever` | You want to find semantically similar documents using FalkorDB's [vector index](/cypher/indexing/vector-index). Set `embedding_dim` to match both the stored document embeddings and the query embedding. |
+| `FalkorDBEmbeddingRetriever` | You want to find semantically similar documents using FalkorDB's [vector index](/cypher/indexing/vector-index). Set `embedding_dim` on `FalkorDBDocumentStore` to the vector size used for both stored documents and queries. |
 | `FalkorDBTextToCypherRetriever` | You want natural-language retrieval. Configure a Haystack chat generator for structured output using the retriever's `RESPONSE_SCHEMA`. FalkorDB executes the generated Cypher as read-only. |
 
 For generated Cypher, the question and a sampled graph schema are sent to the chat generator, including to its provider if you use a hosted model. Scope database access to data the application may reveal, and set `timeout` in milliseconds to bound query runtime. `top_k` limits returned documents, not query cost.
