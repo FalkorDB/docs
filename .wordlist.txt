@@ -1011,3 +1011,8 @@ BSD
 RESP
 valkey
 Valkey's
+Jepsen
+Lua
+MVCC
+serializability
+timeout

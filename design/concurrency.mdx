@@ -39,6 +39,10 @@ flowchart LR
 
 In the diagram above, readers A, B and C execute concurrently on threads from the shared pool and observe the graph state as it was when their query started. Writers X and Y are queued and executed one after the other, so concurrent writes to the same graph never interleave.
 
+<Note>
+  From FalkorDB 6.4, a write on a graph with no Fulltext or Vector index no longer waits for running reads, and reads no longer wait for it: the write builds a private version of the graph and publishes it when it is done. Writes on one graph still run one at a time. See [Multi-Version Concurrency Control (MVCC)](/design/mvcc) for how this works, when writes still take the write lock, and how to observe it.
+</Note>
+
 ## Single Query Atomicity
 
 Every query that modifies the graph — using any combination of `CREATE`, `SET`, `DELETE`, or `MERGE` — is **atomic**. The entire query either succeeds completely or fails without applying any partial changes. There is no scenario where a failed query leaves the graph in an intermediate state.
@@ -123,6 +127,8 @@ While a write query is executing, concurrent read queries observe the graph stat
 
 This provides an isolation level similar to **snapshot isolation** for readers: each read query sees a consistent view of the graph at the point the query began executing.
 
+In FalkorDB 4.x and in 6.x before 6.4, a write waits for the reads already running on the graph to finish, and new reads wait while it holds the write lock. From 6.4, ordinary data writes (`CREATE`, `MERGE`, `SET`, `DELETE`) do this only on graphs with a Fulltext or Vector index. On other graphs they run side by side with reads. Index and constraint changes and commands such as `GRAPH.DELETE` still take the write lock on every graph. See [Writes beside reads](/design/mvcc#writes-beside-reads).
+
 ## Practical Implications
 
 | Scenario | Behavior |
@@ -131,6 +137,7 @@ This provides an isolation level similar to **snapshot isolation** for readers: 
 | Multiple concurrent read queries | Run in parallel, no blocking |
 | Concurrent read + write queries | Readers see the state before the write; no partial reads |
 | Multiple concurrent write queries | Serialized — executed one at a time per graph |
+| Long read + write on the same graph (6.4+, no Fulltext or Vector index) | The write runs beside the read and does not wait for it ([MVCC](/design/mvcc)) |
 
 ### When You Need External Coordination
 
@@ -140,6 +147,7 @@ For most use cases, single-query atomicity combined with write serialization pro
 
 - **Read-heavy workloads** scale well because multiple read queries execute concurrently.
 - **Write-heavy workloads** are bottlenecked by write serialization. Consider batching multiple changes into a single query where possible.
+- **Mixed workloads with long reads**: from 6.4, a Fulltext or Vector index anywhere on a graph makes its writes wait for running reads again. See [Fulltext and Vector indexes keep the write lock](/design/mvcc#fulltext-and-vector-indexes-keep-the-write-lock).
 - Tune [`THREAD_COUNT`](/getting-started/configuration#thread_count) to match the parallelism your hardware supports and your workload requires.
 
 ## Frequently Asked Questions
@@ -156,6 +164,9 @@ For most use cases, single-query atomicity combined with write serialization pro
   </Accordion>
   <Accordion title="How are concurrent write queries handled?">
     Write queries to the same graph are **serialized** — they are queued and executed one at a time in arrival order (FIFO). This prevents race conditions and ensures each write sees the most recent committed state.
+  </Accordion>
+  <Accordion title="Does a write have to wait for long-running reads?">
+    In FalkorDB 4.x and in 6.x before 6.4, yes. From 6.4, only on graphs that have a Fulltext or Vector index. On other graphs the write builds its own version of the graph beside the reads. See [Multi-Version Concurrency Control (MVCC)](/design/mvcc).
   </Accordion>
   <Accordion title="How do I implement multi-query transactions in FalkorDB?">
     FalkorDB does not natively support multi-query transactions. For cases where multiple independent queries must all succeed or fail together, use Redis `MULTI`/`EXEC` blocks. Note that this serializes all enclosed commands across all graphs.
