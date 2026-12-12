@@ -47,7 +47,7 @@ There are two ways to back OpenClaw memory with FalkorDB. They differ in the mem
 | **Pick it when** | You want the fastest path to persistent memory | You want one store for vectors and graph, or Cognee's processing pipeline |
 
 <Note>
-The table describes the self-hosted deployments. Option A's [Platform Mode](#platform-mode) differs on every infrastructure row: you run only the Node plugin, Mem0 Cloud owns both the graph and the vector store, FalkorDB has no role, and isolation is whatever your Mem0 account provides. Option B's [Cloud variant](#using-falkordb-cloud-instead) keeps the same roles and swaps the local `falkordb` service for a managed instance. Neither isolation model is a boundary to lean on as configured here: Option A's `user_id` is static gateway configuration rather than a per-speaker identity, and Option B's per-agent separation can still leak through a shared index on the current plugin release.
+The table describes the self-hosted deployments. Option A's [Platform Mode](#platform-mode) differs on every infrastructure row: you run only the Node plugin, Mem0 Cloud owns both the graph and the vector store, FalkorDB has no role, and isolation is whatever your Mem0 account provides. Option B's [Cloud variant](#using-falkordb-cloud-instead) keeps the same roles and swaps the local `falkordb` service for a managed instance. Neither isolation model is a security boundary: Option A's `user_id` is static gateway configuration rather than a per-speaker identity, and Option B can fall back to a shared index when full per-agent mode is off.
 </Note>
 
 <Tip>
@@ -371,13 +371,14 @@ The community [`cognee-falkor-setup` skill](https://github.com/topoteretes/cogne
 
 <Warning>
 The Docker files below reproduce the community recipe for Cognee `1.1.0`; they are not a verified end-to-end setup
-with current plugin releases. For example, `@cognee/cognee-openclaw@2026.9.2` needs Cognee `1.5.3` for code indexing
-and targeted session invalidation on document deletion. Before installing the plugin, check its release notes
-for the server version it needs and verify that the FalkorDB adapter works with that server.
+with newer plugin releases. For example, `@cognee/cognee-openclaw@2026.9.2` needs Cognee `1.5.3` for code indexing
+and targeted session invalidation on document deletion, and `2026.11.3` needs Cognee `1.6.6` for server-side recall
+routing. Before installing the plugin, check its release notes for the server version it needs and verify that
+the FalkorDB adapter works with that server.
 </Warning>
 
 <Warning>
-Follow the recipe on this page rather than that skill where the two disagree. As written, the skill mounts its `falkordb_data` volume at `/data`, but FalkorDB persists to `/var/lib/falkordb/data`, so the volume stays empty and the graph is lost whenever the container is recreated. The skill also states that setting `agentDatasetPrefix` with more than one agent auto-enables per-agent memory. The prefix does route each agent to its own dataset, but it does not turn on the plugin's `perAgentMemory` mode, which stays off and cannot be enabled on the current release. See [Per-Agent Graphs](#per-agent-graphs).
+Follow the recipe on this page rather than that skill where the two disagree. As written, the skill mounts its `falkordb_data` volume at `/data`, but FalkorDB persists to `/var/lib/falkordb/data`, so the volume stays empty and the graph is lost whenever the container is recreated. Setting `agentDatasetPrefix` routes each agent to its own dataset, but it does not turn on the plugin's optional `perAgentMemory` mode. See [Per-Agent Graphs](#per-agent-graphs).
 </Warning>
 
 ### Why a Custom Image Is Required
@@ -625,21 +626,19 @@ The configuration above sets `agentDatasetPrefix`, which switches the plugin int
 Separation reaches FalkorDB as well. The Dockerfile above sets `ENABLE_BACKEND_ACCESS_CONTROL=True` with `GRAPH_DATASET_DATABASE_HANDLER=falkor_graph_local`, and Cognee gives every dataset its own database when backend access control is on. The adapter's handler names that database after the dataset's UUID, so each agent ends up in its own FalkorDB graph and `GRAPH.LIST` returns one UUID-named graph per dataset. Without those two settings the adapter would instead put every dataset in a single `cognee_graph`.
 
 <Warning>
-**Do not treat per-agent datasets as a security boundary on this release.** The plugin's full per-agent mode is gated behind `perAgentMemory: true`, and that key is missing from the published `openclaw.plugin.json` in `@cognee/cognee-openclaw@2026.9.2`, whose schema sets `additionalProperties: false` — so OpenClaw rejects the plugin entry as soon as you add it. Two things follow from leaving it out. Agent IDs are not lowercased before the dataset name is built, so a mixed-case ID in config and the lowercased ID the gateway passes at runtime split into two datasets. And the agent scope keeps one shared local index, so when a dataset name cannot be resolved to an ID, recall falls back to that shared entry and can read another agent's dataset.
-
-For a different release, check whether the installed plugin supports the flag. Ask OpenClaw what it installed,
-then let it validate the config:
-
-```bash
-openclaw plugins inspect cognee-openclaw
-```
-
-Then add `"perAgentMemory": true` to the entry and restart the gateway. If OpenClaw rejects the plugin entry on startup, the manifest still omits the key and the limitation above applies — remove it again. If the gateway starts cleanly, the key has landed and you get lowercased IDs and per-agent indexes as well. This check is behavioral, so it stays correct across releases.
-
-The plugin's release notes record the same manifest defect for `improveOnSessionEnd`, which was fixed by declaring the key, so expect this to be resolved the same way — check a newer release before assuming the flag is still unavailable.
+**Do not treat per-agent datasets as a security boundary.** In `@cognee/cognee-openclaw@2026.9.2`, the manifest
+does not declare `perAgentMemory`, so OpenClaw rejects that key. With full per-agent mode off in that release,
+mixed-case agent IDs can split one agent across two datasets. The agent scope also keeps a shared local index:
+if a dataset name cannot be resolved to an ID, recall can fall back to another agent's dataset.
 </Warning>
 
-Once the manifest exposes the flag, setting it alongside `agentDatasetPrefix` adds the lowercasing and the per-agent indexes, so the dataset becomes `<prefix>-<lowercased-agent-id>`, such as `openclaw-cognee-agent-support`, and a mixed-case ID can no longer split one agent across two datasets. `agentDatasetTemplate`, for example `"{agentId}"`, gives full control over dataset names. Give every agent its own `workspace` in `agents.list`, and seed a one-line `MEMORY.md` in each so its dataset is created when the gateway starts.
+Version `2026.11.3` declares `perAgentMemory` as an opt-in flag. Check your installed version with
+`openclaw plugins inspect cognee-openclaw` and confirm the key is in its `openclaw.plugin.json` before adding
+`"perAgentMemory": true` to the plugin's `config` alongside `agentDatasetPrefix` or `agentDatasetTemplate`.
+Restart the gateway and verify capture and recall below; config acceptance alone does not verify routing.
+In full per-agent mode, IDs are lowercased and indexes are per agent. For example, a `Support` agent with
+the prefix above uses `openclaw-cognee-agent-support`. Give every agent its own `workspace` in `agents.list`,
+and seed a one-line `MEMORY.md` in each so its dataset is created when the gateway starts.
 
 ### Verify End to End
 
