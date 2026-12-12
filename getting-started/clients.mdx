@@ -1,7 +1,7 @@
 ---
 title: "Client Libraries: Python, JavaScript, Java and More"
 sidebarTitle: "Client Libraries"
-description: "Official FalkorDB client libraries for Python, Node.js, Java, Rust, Go, PHP, C#, and Elixir with Object-Graph Mapping (OGM) support for Spring Data, and additional community clients."
+description: "Official FalkorDB client libraries for Python, Node.js, Java, Rust, Go, PHP, C#, Elixir, and Ruby with Object-Graph Mapping (OGM) support for Spring Data, and additional community clients."
 ---
 
 | Project                            | Docs                 | Language   | License    | Author                                      | Package                                  |
@@ -14,6 +14,7 @@ description: "Official FalkorDB client libraries for Python, Node.js, Java, Rust
 | [falkordb-php][falkordb-php-url]  |  [readme][falkordb-php-docs] | PHP      | MIT        | [FalkorDB][falkordb-url]                    | [Github][falkordb-php-package]            |
 | [NFalkorDB][nfalkordb-url]        |  [readme][nfalkordb-docs]   | C#       | Apache-2.0        | [FalkorDB][falkordb-url]                    | [nuget][nfalkordb-package]             |
 | [falkordb-ex][falkordb-ex-url]    |  [HexDocs][falkordb-ex-docs] | Elixir  | MIT        | [FalkorDB][falkordb-url]                    | [Hex][falkordb-ex-package]               |
+| [falkordb-rb][falkordb-rb-url]    |  [readme][falkordb-rb-docs] | Ruby     | BSD-3-Clause | [FalkorDB][falkordb-url]                  | [RubyGems][falkordb-rb-package]          |
 
 ## Official Object-Graph Mapping (OGM) Libraries
 
@@ -79,6 +80,10 @@ FalkorDB provides official Object-Graph Mapping (OGM) libraries that allow you t
 [falkordb-ex-url]: https://github.com/FalkorDB/falkordb-ex
 [falkordb-ex-package]: https://hex.pm/packages/falkordb
 [falkordb-ex-docs]: https://falkordb.hexdocs.pm/
+
+[falkordb-rb-url]: https://github.com/FalkorDB/falkordb-rb
+[falkordb-rb-package]: https://rubygems.org/gems/falkordb
+[falkordb-rb-docs]: https://github.com/FalkorDB/falkordb-rb#readme
 
 [nredisstack-url]: https://github.com/redis/nredisstack
 [nredisstack-package]: https://www.nuget.org/packages/nredisstack/
@@ -156,7 +161,7 @@ Information on some of the tasks involved in writing a FalkorDB client can be fo
 
 <AccordionGroup>
   <Accordion title="Which client library should I use for my project?">
-    Use the official client for your language: **falkordb-py** (Python), **falkordb-ts** (Node.js), **jfalkordb** (Java), **falkordb-rs** (Rust), **falkordb-go** (Go), **falkordb-php** (PHP), **NFalkorDB** (C#), or **falkordb-ex** (Elixir). The FalkorDB team maintains these libraries. The Elixir client uses RESP through Redix.
+    Use the official client for your language: **falkordb-py** (Python), **falkordb-ts** (Node.js), **jfalkordb** (Java), **falkordb-rs** (Rust), **falkordb-go** (Go), **falkordb-php** (PHP), **NFalkorDB** (C#), **falkordb-ex** (Elixir), or **falkordb-rb** (Ruby). The FalkorDB team maintains these libraries. The Elixir client uses RESP through Redix.
   </Accordion>
   <Accordion title="Are the old RedisGraph clients compatible with FalkorDB?">
     Many community clients originally built for RedisGraph may work with FalkorDB due to protocol compatibility, but they are **not officially tested or supported**. For best results and access to the latest features, use the official FalkorDB clients listed in the table above.
