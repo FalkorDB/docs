@@ -314,6 +314,7 @@
                   "genai-tools/langchain",
                   "genai-tools/langgraph",
                   "genai-tools/llamaindex",
+                  "genai-tools/haystack",
                   "genai-tools/graphrag-toolkit",
                   {
                     "group": "MCP Server",
