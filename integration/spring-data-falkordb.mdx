@@ -71,7 +71,7 @@ dependencies {
 ```
 
 <Note>
-**Upgrading to 1.1.0:** `FalkorDBTemplate#queryForObject` and single-result repository methods now throw `IncorrectResultSizeDataAccessException` when a query returns more than one record, instead of silently returning the first one. Sort properties passed through `Sort` or `Pageable` are escaped as identifiers, so they're always treated as property names, not Cypher expressions.
+**Upgrading to 1.1.0:** `FalkorDBTemplate#queryForObject` now throws `IncorrectResultSizeDataAccessException` when a query returns more than one record. This also affects single-entity repository methods that use `queryForObject`. Single-result scalar and `Map` methods declared with `@Query` still use the first row. Sort properties passed through `Sort` or `Pageable` are escaped as identifiers, so they're always treated as property names, not Cypher expressions.
 </Note>
 
 ### Entity Mapping
