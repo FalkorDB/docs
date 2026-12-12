@@ -129,7 +129,22 @@ public interface PersonRepository extends FalkorDBRepository<Person, Long> {
 
 ### Configuration
 
-Configure the FalkorDB connection in your Spring application:
+#### Authenticated connections with Spring Boot
+
+If you use the Spring Boot starter (`com.falkordb:spring-boot-starter-data-falkordb`), add these properties to `application.properties`:
+
+```properties
+spring.data.falkordb.uri=${FALKORDB_URI}
+spring.data.falkordb.database=${FALKORDB_DATABASE}
+```
+
+Set `FALKORDB_DATABASE` to the graph name. Supply `FALKORDB_URI` through an environment variable or a secrets manager using the format `falkordb://username:password@host:port`. The starter also accepts `redis://`. Do not put credentials directly in `application.properties` or commit them to source control.
+
+Percent-encode reserved characters in credentials. For example, encode `@` as `%40` and `/` as `%2F`. Choose an ACL username without `:`. The starter splits the decoded credentials at the first colon, so even `%3A` in a username acts as a separator.
+
+#### Manual Java configuration
+
+If you use Spring without the starter, configure the FalkorDB connection manually:
 
 ```java
 @Configuration
