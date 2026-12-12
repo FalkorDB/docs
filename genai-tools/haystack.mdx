@@ -95,6 +95,8 @@ All three retrievers work with `FalkorDBDocumentStore` and return Haystack docum
 | `FalkorDBEmbeddingRetriever` | You want to find semantically similar documents using FalkorDB's [vector index](/cypher/indexing/vector-index). Set `embedding_dim` on `FalkorDBDocumentStore` to the vector size used for both stored documents and queries. |
 | `FalkorDBTextToCypherRetriever` | You want natural-language retrieval. Configure a Haystack chat generator for structured output using the retriever's `RESPONSE_SCHEMA`. FalkorDB executes the generated Cypher as read-only. |
 
+Set `embedding_dim` before the store initializes the graph. Changing it later does not resize an existing vector index. To switch dimensions without deleting data, use a new `graph_name` and index the documents with new embeddings. Setting `recreate_graph=True` deletes the existing graph and its data.
+
 For generated Cypher, the question and a sampled graph schema are sent to the chat generator, including to its provider if you use a hosted model. Scope database access to data the application may reveal, and set `timeout` in milliseconds to bound query runtime. `top_k` limits returned documents, not query cost.
 
 ## Resources
