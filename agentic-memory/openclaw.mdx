@@ -31,7 +31,7 @@ Pointing OpenClaw's memory slot at a FalkorDB-backed plugin stores facts, prefer
 
 ## Choosing an Integration Path
 
-There are two supported ways to back OpenClaw memory with FalkorDB. Both are production-usable and, in the self-hosted configurations documented here, both store relationships in FalkorDB; they differ in the memory engine, the isolation model, and how much infrastructure you run. Option A also offers a [Platform Mode](#platform-mode) variant that keeps the graph in Mem0 Cloud rather than FalkorDB.
+There are two ways to back OpenClaw memory with FalkorDB. They differ in the memory engine, the isolation model, and how much infrastructure you run. Start with Option A for a new setup. Option B is a reference recipe with [server compatibility limits](#option-b-cognee-integration). Option A also offers a [Platform Mode](#platform-mode) variant that keeps the graph in Mem0 Cloud rather than FalkorDB.
 
 | | Option A: Mem0 plugin | Option B: Cognee integration |
 |---|---|---|
@@ -51,7 +51,7 @@ The table describes the self-hosted deployments. Option A's [Platform Mode](#pla
 </Note>
 
 <Tip>
-Start with **Option A** if you are adding memory to OpenClaw for the first time. It is a single plugin install and one config block. Move to **Option B** when you want FalkorDB to serve vectors as well as the graph, or when you want Cognee's processing pipeline. They separate memory differently: Option A tags nodes with a `user_id` inside one graph, Option B gives each agent's dataset its own graph. Read [Per-Agent Graphs](#per-agent-graphs) and the note on `userId` under [Configure the Plugin](#configure-the-plugin) before treating either as a security boundary.
+Start with **Option A** if you are adding memory to OpenClaw for the first time. It is a single plugin install and one config block. Consider **Option B** when you want FalkorDB to serve vectors as well as the graph or want Cognee's processing pipeline, and you have verified a compatible plugin and server combination. They separate memory differently: Option A tags nodes with a `user_id` inside one graph, Option B gives each agent's dataset its own graph. Read [Per-Agent Graphs](#per-agent-graphs) and the note on `userId` under [Configure the Plugin](#configure-the-plugin) before treating either as a security boundary.
 </Tip>
 
 ## Prerequisites
@@ -205,7 +205,7 @@ Edit `~/.openclaw/openclaw.json` and merge the block below into your existing co
 Graph names come from `graphStore.config.graphName` alone, so the `mem0` above is the whole name. `@falkordb/mem0` selects that one graph at startup and separates users with a `user_id` property on every node, rather than giving each user a graph. The `userId` you set is the value written to that property.
 
 <Warning>
-`userId` is static gateway configuration, not a per-speaker identity. On a shared gateway everyone talking to the assistant writes and reads the same `user_id`. To keep people apart you need a gateway per person, or an agent that passes an explicit `userId` to the `memory_search` and `memory_store` tools on every call.
+`userId` is static gateway configuration, not a per-speaker identity. On a shared gateway, people talking to the same agent share its automatic recall and capture scope. Use a gateway per person to separate automatic memory. An agent can pass an explicit `userId` to `memory_search` and `memory_store` to scope those calls, but that does not change automatic recall or capture.
 
 The one value the plugin does derive is per agent, not per person: a named agent captures under `<userId>:agent:<agentId>`, while the main agent uses `userId` unchanged and sub-agent sessions are skipped. So `alice` covers the main agent, and a `research` agent writes `alice:agent:research`.
 </Warning>
@@ -228,6 +228,10 @@ To use FalkorDB Cloud, replace the `graphStore` config with your instance detail
   }
 }
 ```
+
+Percent-encode the username and password separately if either contains URL-reserved characters. For example, enter
+`p%40ss%23word` for the password `p@ss#word`. This version of the adapter inserts credentials directly into a Redis
+URL. Keep the original credentials for `redis-cli`.
 
 <Warning>
 This works against an instance that does not require TLS. `@falkordb/mem0@0.2.0` builds its connection string as `redis://` and passes nothing else to the driver, so it exposes no way to request TLS and cannot reach a TLS-only endpoint. Option B has the same limitation, so if your instance requires TLS, use Option 1's local container until the clients gain a TLS option.
@@ -366,6 +370,13 @@ GRAPH.QUERY mem0 "MATCH (a)-[r]->(b) WHERE a.user_id = 'alice' RETURN a.name, ty
 The community [`cognee-falkor-setup` skill](https://github.com/topoteretes/cognee-integrations/blob/main/integrations/openclaw/skills/falkor/SKILL.md) runs [Cognee](/agentic-memory/cognee) as a service with FalkorDB as **both** its graph and vector store, then points OpenClaw's backend-agnostic `cognee-openclaw` plugin at it.
 
 <Warning>
+The Docker files below reproduce the community recipe for Cognee `1.1.0`; they are not a verified end-to-end setup
+with current plugin releases. For example, `@cognee/cognee-openclaw@2026.9.2` needs Cognee `1.5.3` for code indexing
+and targeted session invalidation on document deletion. Before installing the plugin, check its release notes
+for the server version it needs and verify that the FalkorDB adapter works with that server.
+</Warning>
+
+<Warning>
 Follow the recipe on this page rather than that skill where the two disagree. As written, the skill mounts its `falkordb_data` volume at `/data`, but FalkorDB persists to `/var/lib/falkordb/data`, so the volume stays empty and the graph is lost whenever the container is recreated. The skill also states that setting `agentDatasetPrefix` with more than one agent auto-enables per-agent memory. The prefix does route each agent to its own dataset, but it does not turn on the plugin's `perAgentMemory` mode, which stays off and cannot be enabled on the current release. See [Per-Agent Graphs](#per-agent-graphs).
 </Warning>
 
@@ -458,7 +469,11 @@ volumes:
 The Browser is published on host port **3001** here, not 3000, so it does not collide with the standalone container's UI. Open it at [http://localhost:3001](http://localhost:3001). Cognee's API is on `8000`. Only the Browser port differs: this stack still uses `container_name: falkordb` and host port `6379`, so it cannot run at the same time as the standalone container from [Option 1](#option-1-docker). [Build and Run](#build-and-run) covers removing that container first.
 
 <Warning>
-Keep the version pins. The adapter is pinned to `0.3.0` against base image `cognee/cognee:1.1.0`. If the adapter install fails, check PyPI for a version compatible with your Cognee base tag and bump both together, rather than dropping the pin.
+Keep the version pins. This Docker reference pairs base image `cognee/cognee:1.1.0` with adapter `0.3.0`.
+The [standalone pip installation guide](/agentic-memory/cognee#installation) recommends Cognee `1.2` or later;
+that recommendation is separate from these Docker pins. If the adapter install fails, first check PyPI for a
+compatible adapter version for your base image. When changing the base tag, recheck the adapter and plugin
+compatibility rather than dropping the pin.
 </Warning>
 
 ### Using FalkorDB Cloud Instead
@@ -499,13 +514,18 @@ The `Dockerfile` above bakes in the local Compose service name `falkordb` and no
 Remove the `depends_on` block, the `falkordb` service, and the now-unused `falkordb_data` volume, since there is no local database to wait for, and set `FALKORDB_PASSWORD` in your `.env` file next to `LLM_API_KEY`. Keep the `cognee_data` volume, `restart`, and `healthcheck` as shown: only the database moves to Cloud, and Cognee still keeps its dataset metadata under `/app/cognee/.cognee_system`. Without the volume that metadata lives only in the container's writable layer, so recreating the container discards it; with the volume in place it survives a plain `docker compose down` and is lost only if you remove the volume, for example with `down -v`. Both the graph and vector settings must point at the same instance, because this adapter uses FalkorDB for both.
 
 <Warning>
-As with the Mem0 plugin, this targets an instance that does not require TLS. Adapter `0.3.0` calls `FalkorDB(host, port, username, password)` with no `ssl` argument and exposes no environment variable for one, so it cannot reach a TLS-only endpoint. Keep the local `falkordb` service if your instance requires TLS.
+As with the Mem0 plugin, this targets an instance that does not require TLS. Adapter `0.3.0` calls `FalkorDB(host, port, username, password)` with no `ssl` argument and exposes no environment variable for one, so it cannot reach a TLS-only endpoint. If your instance requires TLS, use the [local Compose configuration](#create-the-build-files) instead of applying the Cloud overrides.
 </Warning>
 
 ### Build and Run
 
 <Note>
-This applies to the local Compose stack only. It starts its own FalkorDB service, named `falkordb` on port `6379`, which clashes with a standalone container from [Running FalkorDB](#running-falkordb) on both the container name and the port. Remove that container first with `docker rm -f falkordb`, which works whether it is running or already stopped. If you came straight here and never created it, the command prints `Error response from daemon: No such container: falkordb` and still exits successfully, so you can ignore that line and carry on. Its data is safe: the `falkordb_data` volume outlives the container. Compose does create its own project-scoped volume rather than reusing that one, so the stack starts from an empty graph while the earlier memories stay in the standalone volume. If you followed [Using FalkorDB Cloud Instead](#using-falkordb-cloud-instead), there is no local database service and nothing to remove.
+The local Compose stack uses the same name (`falkordb`) and port (`6379`) as the standalone container from
+[Running FalkorDB](#running-falkordb). If you started that container, stop it first with `docker stop falkordb` so
+the database has a chance to shut down cleanly. Then run `docker rm falkordb`. If it is already stopped, run only
+`docker rm falkordb`. If you never created it or are using the [Cloud variant](#using-falkordb-cloud-instead),
+skip both commands. Removing the container keeps its `falkordb_data` volume and any data persisted there.
+Compose creates its own project-scoped volume, so the new stack starts with no graphs.
 </Note>
 
 ```bash
@@ -555,11 +575,13 @@ The two kinds of failure have different fixes. A registration failure — a `Fal
 
 ### Point OpenClaw at Cognee
 
-Install the Cognee memory plugin, which is published under the `@cognee` scope. The first line installs the OpenClaw gateway itself, so this sequence works whether or not you followed Option A:
+The Cognee memory plugin is published under the `@cognee` scope. Install the OpenClaw gateway if you did not
+follow Option A. In the plugin command, replace `PLUGIN_VERSION` with a version you have verified against your
+Cognee server; do not assume the latest plugin works with the `1.1.0` reference image.
 
 ```bash
 npm install -g openclaw@latest --allow-scripts=openclaw
-openclaw plugins install @cognee/cognee-openclaw
+openclaw plugins install @cognee/cognee-openclaw@PLUGIN_VERSION
 openclaw plugins list
 ```
 
@@ -605,7 +627,8 @@ Separation reaches FalkorDB as well. The Dockerfile above sets `ENABLE_BACKEND_A
 <Warning>
 **Do not treat per-agent datasets as a security boundary on this release.** The plugin's full per-agent mode is gated behind `perAgentMemory: true`, and that key is missing from the published `openclaw.plugin.json` in `@cognee/cognee-openclaw@2026.9.2`, whose schema sets `additionalProperties: false` — so OpenClaw rejects the plugin entry as soon as you add it. Two things follow from leaving it out. Agent IDs are not lowercased before the dataset name is built, so a mixed-case ID in config and the lowercased ID the gateway passes at runtime split into two datasets. And the agent scope keeps one shared local index, so when a dataset name cannot be resolved to an ID, recall falls back to that shared entry and can read another agent's dataset.
 
-Because the install above tracks the latest release, confirm this still holds for the version you actually received rather than trusting the version number here. Ask OpenClaw what it installed, then let it validate the config:
+For a different release, check whether the installed plugin supports the flag. Ask OpenClaw what it installed,
+then let it validate the config:
 
 ```bash
 openclaw plugins inspect cognee-openclaw
@@ -648,7 +671,10 @@ Chat-derived memory reaches the graph only after the session cache is bridged in
 openclaw cognee improve --dataset <name>
 ```
 
-Treat this last step as a capture and processing check rather than proof of isolation: tell agent A something, end its session, then ask agent B. Agent B not knowing it confirms both the bridge and the routing worked. If agent B does know it, that is the shared agent-scope index described above rather than a mistake you made, so check which dataset each agent resolved before changing your configuration. Do not use this check to certify a tenant boundary.
+Test capture first: tell agent A a unique test fact, end its session, and confirm that the fact is present in
+agent A's dataset or graph. Then ask agent B about that fact in a fresh session. If B recalls it, check which
+dataset each agent resolved; the shared agent-scope index can cause cross-agent reads. If B does not recall it,
+that only means this attempt did not retrieve the fact. It does not establish a security boundary.
 
 ### Operations and Cleanup
 
@@ -720,7 +746,7 @@ Add `--tls` to the Cloud commands if the instance has TLS enabled. Each graph is
 - **Plugin not loading**: run `openclaw plugins list` and confirm `plugins.slots.memory` is set to `openclaw-mem0`. Without the slot assignment OpenClaw keeps using the default `memory-core`.
 - **Recall returns nothing**: check `openclaw mem0 stats` first. If memories exist, try lowering `searchThreshold` or raising `topK`.
 - **Memories seem to be missing**: they are filtered by the `user_id` property, not stored in separate graphs, so a changed `userId` hides earlier memories rather than deleting them. Run `MATCH (n) RETURN DISTINCT n.user_id` against `mem0` to see which IDs exist — a named agent writes `<userId>:agent:<agentId>`, so filtering on the bare `userId` misses its memories.
-- **Two people share one memory**: expected on a single gateway. `userId` is static configuration, and the only ID the plugin derives is per named agent, never per speaker. Run a gateway per person, or have the agent pass an explicit `userId` to the memory tools.
+- **Two people share one memory**: expected when they talk to the same agent. `userId` is static configuration, and the only ID the plugin derives is per named agent, never per speaker. Run a gateway per person to separate automatic memory. Explicit `userId` values scope individual tool calls only.
 
 ### Option B: Cognee Integration
 
@@ -748,7 +774,7 @@ Add `--tls` to the Cloud commands if the instance has TLS enabled. Each graph is
 
 ## Next Steps
 
-- Read the [Mem0](/agentic-memory/mem0) page to use the same graph memory from Python
+- Read the [Mem0](/agentic-memory/mem0) page for the separate Python integration, which uses per-user graphs
 - Explore [Cognee](/agentic-memory/cognee) for its processing pipeline and search types
 - Add memory to other AI clients with the [Graphiti MCP Server](/agentic-memory/graphiti-mcp-server)
 - Review [Cypher Query Language](/cypher) to query memory graphs directly
@@ -757,7 +783,11 @@ Add `--tls` to the Cloud commands if the instance has TLS enabled. Each graph is
 
 <AccordionGroup>
   <Accordion title="Should I use the Mem0 plugin or the Cognee integration with OpenClaw?">
-    Use the **Mem0 plugin** for the fastest path: install `@falkordb/openclaw-mem0`, edit one config block, and you have persistent graph memory. Use the **Cognee integration** when you want FalkorDB to serve both vectors and the graph, or need Cognee's processing pipeline. Neither gives you a per-speaker boundary out of the box: Mem0 tags nodes with a static configured `user_id`, so separating people means a gateway each, while Cognee routes per agent but can still fall back to a shared agent-scope index on the release documented here, letting one agent read a dataset belonging to a different agent — see [Per-Agent Graphs](#per-agent-graphs).
+    Start with the **Mem0 plugin** for the fastest setup. Consider the **Cognee integration** if you want FalkorDB
+    to serve both vectors and the graph, or need Cognee's processing pipeline, after verifying plugin and
+    server compatibility. Neither gives you a per-speaker boundary by default. With Mem0, separate gateways isolate
+    automatic memory; explicit `userId` values can scope individual tool calls. Cognee routes per agent but can fall
+    back to a shared index and retrieve another agent's data. See [Per-Agent Graphs](#per-agent-graphs).
   </Accordion>
   <Accordion title="How does OpenClaw memory stay isolated between users or agents?">
     The two paths draw the boundary in different places. The Mem0 plugin keeps every memory in one graph, named by `graphStore.config.graphName` and defaulting to `mem0`, and tags each node with a `user_id` property that queries filter on. That `userId` is static gateway configuration, so a shared gateway means a shared memory space and separating people means running a gateway each. The Cognee integration separates per agent instead: each agent gets its own Cognee dataset, and because the recipe here runs with backend access control and the per-dataset handler, each dataset gets its own FalkorDB graph named after the dataset's UUID. See [Per-Agent Graphs](#per-agent-graphs) for the caveats before relying on it. Option A's platform mode is different again: memory lives in Mem0 Cloud, so isolation is whatever Mem0 provides for your account rather than a FalkorDB graph boundary.
