@@ -16,7 +16,7 @@ Spring Data FalkorDB provides JPA-style object-graph mapping for [FalkorDB](http
 - **Repository Abstractions**: Implement `FalkorDBRepository<T, ID>` for automatic CRUD operations
 - **Derived Query Methods**: Full support for Spring Data query methods like `findByName`, `findByAgeGreaterThan`, etc.
 - **Custom Queries**: Write Cypher queries with `@Query` annotation and named parameters
-- **Auto-Configuration**: Enable repositories with `@EnableFalkorDBRepositories`
+- **Auto-Configuration**: Spring Boot starter, or enable repositories manually with `@EnableFalkorDBRepositories`
 - **Object-Graph Mapping**: Automatic conversion between Java objects and FalkorDB graph structures
 - **Transaction Support**: Built on Spring's robust transaction management
 - **High Performance**: Leverages FalkorDB's speed with the official JFalkorDB Java client
@@ -25,32 +25,54 @@ Spring Data FalkorDB provides JPA-style object-graph mapping for [FalkorDB](http
 
 ### Installation
 
-Add the following dependencies to your project:
+Spring Data FalkorDB is published to Maven Central under the `com.falkordb` groupId. Use the `1.x` line with Spring Boot 3.5 and Spring Data 3.5. The core library brings the [JFalkorDB](https://github.com/falkordb/jfalkordb) client transitively, so you don't need to add it separately.
 
-#### Maven
+#### Spring Boot (Recommended)
+
+Add the Spring Boot starter, which auto-configures the client, template, and repositories:
 
 ```xml
 <dependency>
-    <groupId>org.springframework.data</groupId>
-    <artifactId>spring-data-falkordb</artifactId>
-    <version>1.0.8</version>
-</dependency>
-
-<dependency>
     <groupId>com.falkordb</groupId>
-    <artifactId>jfalkordb</artifactId>
-    <version>0.8.0</version>
+    <artifactId>spring-boot-starter-data-falkordb</artifactId>
+    <version>1.1.0</version>
 </dependency>
 ```
-
-#### Gradle
 
 ```gradle
 dependencies {
-    implementation 'org.springframework.data:spring-data-falkordb:1.0.8'
-    implementation 'com.falkordb:jfalkordb:0.8.0'
+    implementation 'com.falkordb:spring-boot-starter-data-falkordb:1.1.0'
 }
 ```
+
+Then configure the connection in `application.properties`:
+
+```properties
+spring.data.falkordb.uri=falkordb://localhost:6379
+spring.data.falkordb.database=social
+```
+
+#### Standalone Spring
+
+For applications that don't use Spring Boot, add the core library and configure the beans manually (see [Configuration](#configuration)):
+
+```xml
+<dependency>
+    <groupId>com.falkordb</groupId>
+    <artifactId>spring-data-falkordb</artifactId>
+    <version>1.1.0</version>
+</dependency>
+```
+
+```gradle
+dependencies {
+    implementation 'com.falkordb:spring-data-falkordb:1.1.0'
+}
+```
+
+<Note>
+**Upgrading to 1.1.0:** `FalkorDBTemplate#queryForObject` now throws `IncorrectResultSizeDataAccessException` when a query returns more than one record. This also affects single-entity repository methods that use `queryForObject`. Single-result scalar and `Map` methods declared with `@Query` still use the first row. Sort properties passed through `Sort` or `Pageable` are escaped as identifiers, so they're always treated as property names, not Cypher expressions.
+</Note>
 
 ### Entity Mapping
 
@@ -515,7 +537,7 @@ public class FalkorDBTransactionConfig {
     Yes, it fully supports Spring Data derived query methods like `findByName`, `findByAgeGreaterThan`, `findByNameContaining`, etc. The framework automatically generates the appropriate Cypher queries.
   </Accordion>
   <Accordion title="What dependencies do I need in my Maven project?">
-    Add `spring-data-falkordb` (groupId: `org.springframework.data`) and `jfalkordb` (groupId: `com.falkordb`) to your `pom.xml`. Check the repository for the latest versions.
+    For Spring Boot, add `com.falkordb:spring-boot-starter-data-falkordb`. For plain Spring, add `com.falkordb:spring-data-falkordb`. JFalkorDB is included transitively. See [Installation](#installation) for the current version.
   </Accordion>
   <Accordion title="Does Spring Data FalkorDB support transactions?">
     Yes, Spring Data FalkorDB includes built-in **transaction support** via `FalkorDBTransactionManager`. Enable it with `@EnableTransactionManagement` and use `@Transactional` annotations on your service methods.
