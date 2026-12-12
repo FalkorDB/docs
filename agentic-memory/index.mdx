@@ -34,7 +34,7 @@ This section covers popular frameworks and tools that implement agentic memory w
 - [**Graphiti MCP Server**](/agentic-memory/graphiti-mcp-server): Run Graphiti as an MCP server for Claude Desktop, Cursor IDE, and other AI clients *(Experimental)*
 - [**Cognee**](/agentic-memory/cognee): A memory management framework for AI agents that combines graph and vector storage
 - [**Mem0**](/agentic-memory/mem0): Add FalkorDB as a graph memory backend for Mem0 AI agents with per-user graph isolation
-- [**OpenClaw**](/agentic-memory/openclaw): Give an OpenClaw AI assistant long-term graph memory, via the Mem0 plugin or the Cognee integration
+- [**OpenClaw**](/agentic-memory/openclaw): Use Mem0 for automatic memory or add Graphiti MCP tools for temporal queries
 
 ## Getting Started
 
@@ -59,11 +59,8 @@ All frameworks integrate seamlessly with FalkorDB and can be used together in co
   <Accordion title="Can I use multiple agentic memory frameworks together with FalkorDB?">
     Yes, all frameworks (Graphiti, Cognee, Mem0) integrate seamlessly with FalkorDB and can be used together in
     complex systems. Each framework can connect to the same FalkorDB instance using different graph names for isolation.
-    The same applies to an OpenClaw assistant, though OpenClaw fills its memory slot with a single plugin at a time, so
-    pick either the Mem0 or the Cognee path for a given gateway. Inside one gateway the isolation differs by path:
-    Mem0 tags nodes with a `user_id` property inside a single graph, while the Cognee plugin gives each agent its own
-    dataset, which the recipe there maps to its own graph. Neither is a per-speaker boundary on a shared gateway — the
-    [OpenClaw](/agentic-memory/openclaw) page explains what each one does and does not separate.
+    In [OpenClaw](/agentic-memory/openclaw), Graphiti MCP tools can run alongside Mem0 or the built-in memory
+    plugin. The tools do not replace the plugin or automatically copy its memories into Graphiti.
   </Accordion>
   <Accordion title="Which agentic memory framework should I choose?">
     Choose **Graphiti** for temporal reasoning and multi-agent memory, **Graphiti MCP Server** for adding memory to Claude Desktop or Cursor IDE, **Cognee** for flexible hybrid storage structures, or **Mem0** if you already use Mem0 agents and want graph-structured memory. If your entry point is an **OpenClaw** assistant, start from the [OpenClaw](/agentic-memory/openclaw) page, which compares its two supported paths.
