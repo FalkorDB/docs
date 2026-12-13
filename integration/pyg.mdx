@@ -154,9 +154,13 @@ graph_store.clear_cache()    # drops cached edge indices and node ID mappers
 feature_store.get_tensor_size("paper", "x")
 feature_store.get_tensor_size("paper", "y")
 graph_store.get_edge_index(("paper", "cites", "paper"), layout="coo")
+
+# Recompute PyG indices from your own keys; the old ones may now point at other nodes.
+result = graph.ro_query("MATCH (p:paper {paper_id: 1}) RETURN ID(p)")
+seed = graph_store.id_mapper("paper").falkor_to_pyg(result.result_set[0][0])
 ```
 
-Then rebuild any existing loaders: a loader keeps its own sampling indices and does not see the refreshed topology.
+Then rebuild any existing loaders with the recomputed `input_nodes`: a loader keeps its own sampling indices and does not see the refreshed topology, and PyG does not remap explicit index tensors. Recompute retained training, validation, and test splits the same way rather than reusing stale index tensors.
 
 ## API Reference
 
@@ -296,7 +300,7 @@ mapper = graph_store.id_mapper("paper")
 falkor_id = mapper.pyg_to_falkor(pyg_index)
 ```
 
-Edges referencing nodes outside the mapped labels are dropped, with a warning and a count in `graph_store.dropped_edges[edge_type]`. This normally means the relationship type also connects labels other than the ones in the edge type.
+The edge query only matches relationships between the source and destination labels of the edge type, so an edge is dropped only when an endpoint is missing from an already-cached node ID mapper — usually because nodes were added after that mapper was built. Dropped edges produce a warning and a count in `graph_store.dropped_edges[edge_type]`; follow [Refreshing after graph changes](#refreshing-after-graph-changes) to rebuild the mappers and refetch the data.
 
 ## Example: Training GraphSAGE
 
