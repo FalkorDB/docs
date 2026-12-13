@@ -300,7 +300,7 @@ mapper = graph_store.id_mapper("paper")
 falkor_id = mapper.pyg_to_falkor(pyg_index)
 ```
 
-The edge query only matches relationships between the source and destination labels of the edge type, so an edge is dropped only when an endpoint is missing from an already-cached node ID mapper — usually because nodes were added after that mapper was built. Dropped edges produce a warning and a count in `graph_store.dropped_edges[edge_type]`; follow [Refreshing after graph changes](#refreshing-after-graph-changes) to rebuild the mappers and refetch the data.
+The edge query only matches relationships between the source and destination labels of the edge type, so an edge is dropped only when an endpoint is missing from an already-cached node ID mapper — usually because nodes were added after that mapper was built. Dropped edges produce a warning and a count in `graph_store.dropped_edges[edge_type]`; follow [Refreshing after graph changes](#refreshing-after-graph-changes) to rebuild the mappers and fetch the data again.
 
 ## Example: Training GraphSAGE
 
