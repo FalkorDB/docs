@@ -500,6 +500,22 @@ dashes.
 camera view. In 3D, perspective and camera distance change their projected
 screen size.
 
+### Rendering order
+
+Both renderers draw graph content in this order: link bodies and arrows, node
+bodies, selection glows, node borders, node captions, then link titles. This
+keeps selected-link glows above node bodies but below node borders and captions.
+In 3D, selected-link glows use an overlay that does not depth-test or write to
+the depth buffer; link shafts and node glows retain depth testing.
+
+Within links and nodes separately, elements that are not selected draw in
+ascending ID order. Selected elements draw after them in selection order, with
+the most recently selected on top. When several elements are selected at once,
+ascending ID is the tie-breaker, so the higher ID ends up on top. Selection
+order does not move an element above a different rendering layer. Selection
+tracking is internal; `isNodeSelected` and `isLinkSelected` remain boolean
+predicates.
+
 ---
 
 ## Custom Rendering
