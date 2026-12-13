@@ -491,7 +491,8 @@ Selected links and their arrowheads have a halo controlled by shared
 The selected-link halo's zoom response is bounded between `1.25×` and `1.5×`.
 In 2D, shaft and arrow spread is also capped at `10%` of the rendered path
 length. In 3D, the halo scales more gently with camera projection and uses a
-single camera-facing ribbon spanning the shaft and arrow. The
+single camera-facing ribbon spanning the shaft and arrow; its spread is capped
+at `10%` of the projected path length. The
 `isLinkSelected` predicate controls selection; include hover in that predicate
 if hovered links should glow too. Dashed 3D link halos retain the gaps between
 dashes.
@@ -502,11 +503,11 @@ screen size.
 
 ### Rendering order
 
-Both renderers draw graph content in this order: link bodies and arrows, node
-bodies, selection glows, node borders, node captions, then link titles. This
-keeps selected-link glows above node bodies but below node borders and captions.
-In 3D, selected-link glows use an overlay that does not depth-test or write to
-the depth buffer; link shafts and node glows retain depth testing.
+Both renderers draw graph content in this order: selected-link glows, link
+bodies and arrows, node bodies, node selection glows, node borders, node
+captions, then link titles. In 2D, link and node bodies cover selected-link
+glows. In 3D, the camera-facing link glow uses depth testing, so graph geometry
+can hide it; the glow does not write to the depth buffer.
 
 Within links and nodes separately, elements that are not selected draw in
 ascending ID order. Selected elements draw after them in selection order, with
