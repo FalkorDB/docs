@@ -467,6 +467,27 @@ CALL db.indexes()
 
 This returns information about all indexes including their type (RANGE), entity type (node/relationship), labels, and properties.
 
+### Building an index in the background
+
+In FalkorDB 6.4 and later, `CREATE INDEX` returns as soon as the index is registered. It waits for running reads first, like any operation that [locks the graph](/design/mvcc#when-a-write-locks-the-graph). The index is then built in the background while reads and writes keep running, and writes made during the build are indexed too.
+
+While the build runs, `db.indexes()` reports its progress in `status`:
+
+```cypher
+CALL db.indexes() YIELD label, properties, status
+RETURN label, properties, status
+```
+
+```text
+Person  [id]  [Indexing] 640000/2000001: UNDER CONSTRUCTION
+```
+
+When the build is done, `status` is `OPERATIONAL`. Until then, queries do not use the index: they scan instead, so they return the same results, only slower.
+
+<Tip>
+  After creating an index on a large graph, wait for `OPERATIONAL` before you measure query performance.
+</Tip>
+
 ## Performance Tradeoffs and Best Practices
 
 ### When to Use Range Indexes

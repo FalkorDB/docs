@@ -1012,3 +1012,4 @@ Lua
 MVCC
 serializability
 timeout
+DEBUG

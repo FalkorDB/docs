@@ -212,7 +212,8 @@
                   "commands/acl",
                   "commands/graph.config-get",
                   "commands/graph.constraint-create",
-                  "commands/graph.slowlog"
+                  "commands/graph.slowlog",
+                  "commands/graph.debug"
                 ],
                 "root": "commands/index"
               },
