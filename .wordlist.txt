@@ -1016,3 +1016,5 @@ backticks
 CSR
 dtype
 dtypes
+CocoIndex
+LMDB
