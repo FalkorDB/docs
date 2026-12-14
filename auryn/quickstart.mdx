@@ -19,7 +19,7 @@ auryn quickstart path/to/your/repo
 Your repository opens in the viewer. Search, expand, and trace any symbol.
 
 <Info>
-  **Requires** Python 3.12+. Runs on macOS and Linux (Windows via WSL2). `falkordb-auryn` is batteries-included — every language plus the in-process embedded database, no extras needed. Add live-database drivers with `pip install "falkordb-auryn[all]"`, or do an isolated tool install with `uv tool install falkordb-auryn`.
+  **Requires** Python 3.12+. `falkordb-auryn` includes every language. The in-process embedded database is fetched automatically on the first `auryn quickstart` on an Apple-silicon Mac or Linux with glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+); on Windows, use WSL2, and on an Intel Mac or older Linux, point Auryn at a FalkorDB you run (`auryn install --backend remote`). Add live-database drivers with `pip install "falkordb-auryn[all]"`. For an isolated tool install, include the database up front: `uv tool install "falkordb-auryn[embedded]"`.
 </Info>
 
 ## Next steps

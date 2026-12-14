@@ -6,7 +6,7 @@ description: "Auryn indexes your codebase into a FalkorDB knowledge graph of fun
 
 Auryn turns a codebase into a knowledge graph of its functions, types, tables, and endpoints, and the connections between them. It stores that graph in [FalkorDB](https://www.falkordb.com) and hands it to your coding agent, so the agent answers from how your code actually fits together.
 
-It works with Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, VS Code Copilot Chat, Gemini CLI, Antigravity, and Aider — plus any agent that reads `AGENTS.md` or connects over MCP — reads sixteen languages plus live SQL and Oracle schemas, and runs on your own machine or a FalkorDB you manage.
+It works with Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, VS Code Copilot Chat, Gemini CLI, Antigravity, and Aider — plus any agent that reads `AGENTS.md` or connects over MCP — reads seventeen languages plus live SQL and Oracle schemas, and runs on your own machine or a FalkorDB you manage.
 
 <CardGroup cols={2}>
   <Card title="Quickstart" icon="bolt" href="/auryn/quickstart">
@@ -26,7 +26,7 @@ It works with Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, VS Code Copi
 ## Why Auryn
 
 - **Graph-grounded answers.** Your agent reasons over real call graphs, inheritance, endpoints, and table access instead of guessing from a handful of open files.
-- **Sixteen languages, one vocabulary.** Every language writes into the same [graph model](/auryn/graph-model), so "who calls this" works the same in Go as in C#.
+- **Seventeen languages, one vocabulary.** Every language writes into the same [graph model](/auryn/graph-model), so "who calls this" works the same in Go as in C#.
 - **Fast, incremental refresh.** Auryn never rebuilds from scratch — each refresh updates only what changed. See [Keeping it fresh](/auryn/keeping-it-fresh).
 - **Local and private.** No hosted service and no telemetry. See [Privacy & security](/auryn/privacy-and-security).
 
@@ -46,6 +46,6 @@ It works with Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, VS Code Copi
     No. Quickstart starts an embedded FalkorDB for you. You can also point Auryn at a FalkorDB you already run. See the [Quickstart](/auryn/quickstart).
   </Accordion>
   <Accordion title="Can I use Auryn on native Windows or an older Linux?">
-    The embedded FalkorDB needs a recent Linux or macOS (on Windows, use WSL2). On native Windows or older Linux, point Auryn at a FalkorDB server you run: `auryn install --backend remote --host <host> --port <port>`. See [Connect your agent](/auryn/connect-your-agent).
+    The embedded FalkorDB needs an Apple-silicon Mac or Linux with glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL 9+); on Windows, use WSL2. On native Windows, an Intel Mac or older Linux, point Auryn at a FalkorDB server you run: `auryn install --backend remote --host <host> --port <port>`. See [Connect your agent](/auryn/connect-your-agent).
   </Accordion>
 </AccordionGroup>

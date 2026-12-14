@@ -10,7 +10,7 @@ The viewer is a one-off look. The real payoff is your agent using the graph on i
 auryn install
 ```
 
-Install asks two questions, then registers the `auryn` MCP server with the MCP-native agents it detects: Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, VS Code Copilot Chat, Gemini CLI, and Antigravity. Aider and other `AGENTS.md`-aware agents get written instructions instead, and any other MCP client can be pointed at the server manually (see below). It only writes to `~/.auryn` and your agent's own config, never to your repository.
+Install asks three questions, then registers the `auryn` MCP server with the MCP-native agents it detects: Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, VS Code Copilot Chat, Gemini CLI, and Antigravity. Aider and other `AGENTS.md`-aware agents get written instructions instead, and any other MCP client can be pointed at the server manually (see below). It only writes to `~/.auryn` and your agent's own config, never to your repository.
 
 ### 1 · Where the graph lives
 
@@ -27,15 +27,30 @@ Install asks two questions, then registers the `auryn` MCP server with the MCP-n
 | `save` | Whenever a file changes. |
 | `manual` | Only when you run `auryn sync`. |
 
+### 3 · Git history (optional, off by default)
+
+Say yes to also collect the repository's Git history and, for a public GitHub repository, its issues, pull requests, releases, and tags. A private repository contributes nothing. Change it later with `auryn git-info enable` or `auryn git-info disable`.
+
 Restart your agent and you're done. Each repository you open gets its own graph, built the first time you ask about it.
 
-For a scripted setup, answer both questions up front. This uses the local database and refreshes on every commit:
+For a scripted setup, answer the questions up front. This uses the local database and refreshes on every commit:
 
 ```bash
 auryn install -y --trigger commit
 ```
 
 To use your own FalkorDB instead, add `--backend remote --host <host> --port <port>`.
+
+## Claude Code plugin
+
+On Claude Code you can install Auryn as a plugin instead, with no `pip install` step. It needs [uv](https://docs.astral.sh/uv/) and uses the same settings as `auryn install` (a local FalkorDB unless you configured another backend):
+
+```text
+/plugin marketplace add FalkorDB/Auryn
+/plugin install auryn@auryn
+```
+
+If you already ran `auryn install`, first remove what it added to Claude Code, or Claude Code loads two servers. The steps, and what the plugin runs and downloads, are in `claude-plugin/README.md` in the [Auryn repository](https://github.com/FalkorDB/Auryn).
 
 ## Any other MCP client
 
