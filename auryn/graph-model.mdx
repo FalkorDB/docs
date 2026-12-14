@@ -10,7 +10,7 @@ Every language writes into the same vocabulary, so "who calls this" works the sa
 
 | Group | Labels |
 | :--- | :--- |
-| Code | `Function` · `Method` · `Parameter` |
+| Code | `Function` · `Method` · `Parameter` · `Theorem` (Lean) |
 | Types | `Class` · `Interface` · `Struct` · `Enum` |
 | Structure | `Project` · `Package` · `Module` · `File` |
 | Web | `APIEndpoint` · `DTO` · `View` |
@@ -21,7 +21,7 @@ Every language writes into the same vocabulary, so "who calls this" works the sa
 
 `CALLS` · `EXTENDS` · `IMPLEMENTS` · `DEPENDS_ON` · `DEFINED_IN` · `HAS_*` · `READS` · `WRITES` · `REFERENCES` · `EXPOSES_ENDPOINT` · `DISPATCHES_TO`
 
-Every function and type carries its `source`, its `doc` comment, and its line span. Each node has a stable `id` that stays the same across refreshes. To see what's in your own graph, run these one at a time:
+Every function and type carries its `source`, its `doc` comment, and its line span, and every `CALLS` relationship carries `lines`, the lines of the calls it stands for. Each node has a stable `id` that stays the same across refreshes. To see what's in your own graph, run these one at a time:
 
 ```cypher
 CALL db.labels()

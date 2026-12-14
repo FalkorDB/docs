@@ -16,7 +16,7 @@ Behind the scenes, the agent walks the graph:
 auryn_status()                  → no graph for this repo yet
 index_repository(path='.')      → functions, calls, endpoints, inheritance
 locate(name="charge_card")      → app/billing.py:9
-impact_of(id=…)                 → create_charge  →  POST /charges
+related(node_id=…, direction="in")  → create_charge  →  POST /charges
 ```
 
 > **Agent:** One direct caller: `create_charge` in `app/api.py`, which handles **POST /charges** — so that endpoint's contract changes too. Update both together.

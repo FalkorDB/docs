@@ -1,22 +1,28 @@
 ---
 title: "Auryn Languages & Sources"
 sidebarTitle: "Languages & sources"
-description: "Auryn auto-detects every file-based language in one pass — sixteen languages, plus live SQL and Oracle schemas. One install bundles the file-based languages; live-database drivers and lean single-language installs are available too."
+description: "Auryn auto-detects every file-based language in one pass — seventeen languages, plus live SQL and Oracle schemas. One install bundles the file-based languages; live-database drivers and lean single-language installs are available too."
 ---
 
-Every file-based language is detected automatically in one pass. `pip install falkordb-auryn` includes **every file-based language** below plus the embedded database — live databases need their drivers, covered under the table. For a lean, single-language setup, install just that language's package instead (e.g. `pip install auryn-python`). Languages marked `deep` also get a full semantic analysis on top of the structural pass.
+Every file-based language is detected automatically in one pass. `pip install falkordb-auryn` includes **every file-based language** below — live databases need their drivers, covered under the table. For a lean, single-language setup, install just that language's package instead (e.g. `pip install auryn-python`). Languages marked `deep` also get a full semantic analysis on top of the structural pass, using the tool named, when it is installed; without it they keep the structural pass.
 
 | Source | Extra | Analysis |
 | :--- | :--- | :--- |
-| Python | `[python]` | deep |
+| Python | `[python]` | deep · Jedi, bundled |
 | C# | `[csharp]` | deep · needs the .NET SDK |
-| TypeScript · JavaScript | `[typescript]` | structural |
-| Java · C · C++ | `[java]` `[c]` `[cpp]` | structural |
-| CUDA | `[cuda]` | structural |
-| Go · Rust · PHP · Julia | `[go]` `[rust]` `[php]` `[julia]` | structural |
+| TypeScript · JavaScript | `[typescript]` | deep · `scip-typescript` |
+| Go | `[go]` | deep · `scip-go` |
+| Rust | `[rust]` | deep · `rust-analyzer` |
+| Java | `[java]` | deep · `scip-java`, opt-in (`AURYN_SCIP_JAVA`) |
+| C++ | `[cpp]` | deep · `scip-clang`, opt-in (`AURYN_SCIP_CLANG`) |
+| Lean 4 | `[lean]` | deep · `lake`, opt-in (`AURYN_LEAN_LAKE`) |
+| C · CUDA | `[c]` `[cuda]` | structural |
+| PHP · Julia | `[php]` `[julia]` | structural |
 | Ruby · Kotlin · Swift · Bash | `[ruby]` `[kotlin]` `[swift]` `[bash]` | structural |
 | PL/SQL files | `[oracle]` | full grammar |
 | Oracle (live database) | `[oracle-live]` | full grammar |
 | SQL schema (live, any dialect) | `[sql]` `[sql-all]` | schema reflection |
 
 Live databases are read with `auryn run sql` or `auryn run oracle`; their drivers (`oracledb` / `postgres` / `mysql`) are the one thing not bundled by default — add them with `pip install "falkordb-auryn[all]"` (or `[oracle-live]` / `[sql-all]`). Without the .NET SDK, C# falls back to the structural pass automatically.
+
+The opt-in deep passes run the project's own build (Java, Lean) or its compiler flags (C++), so they never start from a tool found on `PATH`: set the variable to the tool's path to turn one on.

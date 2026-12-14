@@ -15,3 +15,7 @@ auryn list              # what's ingested, at which commit
 <Tip>
   Choose when refreshes happen — on every commit, on every save, or only when you run `auryn sync` — while connecting your agent. See [Connect your agent](/auryn/connect-your-agent).
 </Tip>
+
+<Note>
+  An upgrade that changes how Auryn names a language's symbols (1.0.0 does this for Rust) doesn't touch your graphs: Auryn never deletes or rebuilds a graph on its own. The first ingest or sync after the upgrade names each graph that needs it, once. For each one, run `auryn forget` on the repository (with the same connection flags; add `--project <name>` in a graph shared by several repositories), then ingest it again.
+</Note>
