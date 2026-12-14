@@ -492,7 +492,8 @@ The selected-link halo's zoom response is bounded between `1.25×` and `1.5×`.
 In 2D, shaft and arrow spread is also capped at `10%` of the rendered path
 length. In 3D, the halo scales more gently with camera projection and uses a
 single camera-facing ribbon spanning the shaft and arrow; its spread is capped
-at `10%` of the projected path length. The
+using the path length normalized to a reference screen scale and a fixed
+screen-space maximum. The exposed arrow tip has a rounded halo. The
 `isLinkSelected` predicate controls selection; include hover in that predicate
 if hovered links should glow too. Dashed 3D link halos retain the gaps between
 dashes.
