@@ -310,9 +310,9 @@ The AI will use the Graphiti MCP server to store and retrieve this information f
 
 The Graphiti MCP server exposes the following tools to AI clients:
 
-- **`add_episode`**: Add an episode to the knowledge graph (supports text, JSON, and message formats)
+- **`add_memory`**: Add an episode to the knowledge graph (supports text, JSON, and message formats)
 - **`search_nodes`**: Search the knowledge graph for relevant node summaries
-- **`search_facts`**: Search the knowledge graph for relevant facts (edges between entities)
+- **`search_memory_facts`**: Search the knowledge graph for relevant facts (edges between entities)
 - **`delete_entity_edge`**: Delete an entity edge from the knowledge graph
 - **`delete_episode`**: Delete an episode from the knowledge graph
 - **`get_entity_edge`**: Get an entity edge by its UUID
@@ -568,6 +568,7 @@ MATCH (n) RETURN n LIMIT 25
 
 ## Next Steps
 
+- Connect [OpenClaw to Graphiti over MCP](/agentic-memory/openclaw#option-b-graphiti-over-mcp) to save and search facts
 - Explore [Graphiti Python Library](/agentic-memory/graphiti) for direct integration
 - Learn about [Cognee](/agentic-memory/cognee) for flexible memory management
 - Check out [GraphRAG SDK](/genai-tools/graphrag-sdk) for advanced reasoning

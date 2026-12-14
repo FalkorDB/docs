@@ -8,33 +8,43 @@ This page describes how to integrate FalkorDB with [PyTorch Geometric (PyG)](htt
 
 ## Overview
 
-`falkordb-pyg` implements PyG's [Remote Backend interface](https://pytorch-geometric.readthedocs.io/en/latest/advanced/remote.html) (`FeatureStore` + `GraphStore`) for FalkorDB. Once connected, you can plug the backend directly into `NeighborLoader`, `LinkNeighborLoader`, and other standard PyG data loaders — no changes to your model or training code required.
+`falkordb-pyg` implements PyG's [Remote Backend interface](https://pytorch-geometric.readthedocs.io/en/latest/advanced/remote.html) (`FeatureStore` + `GraphStore`) for FalkorDB. The two stores can be passed to `NeighborLoader`, `LinkNeighborLoader`, and other PyG loaders that accept a `(FeatureStore, GraphStore)` tuple, once the node and edge types you sample have been registered (see [Quick Start](#quick-start)).
 
 **Key features:**
 
-- **Zero-copy lazy loading** — features and topology are fetched on demand and cached locally
+- **Read and cache** — node features and topology are read from FalkorDB with Cypher on first access and cached in process, so repeated access needs no round-trips
 - **Heterogeneous graph support** — multiple node and edge types
-- **Automatic ID remapping** — non-contiguous FalkorDB node IDs are mapped to contiguous PyG indices transparently
-- **Drop-in replacement** — works with any PyG workflow that accepts a remote backend
+- **Automatic ID remapping** — non-contiguous FalkorDB node IDs are mapped to contiguous PyG indices
+- **Replica-friendly reads** — reads use `GRAPH.RO_QUERY` by default, so a replica can serve them
+
+Read [Current limitations](#current-limitations) before using it on a large graph.
 
 ## Installation
 
-> **Prerequisite:** PyTorch and PyTorch Geometric must be installed first.
-> Follow the [PyTorch](https://pytorch.org/get-started/locally/) and
-> [PyG](https://pytorch-geometric.readthedocs.io/en/latest/install/installation.html)
-> installation guides for your platform and CUDA version.
+Install `falkordb-pyg` 0.3.0 or later together with PyTorch and PyG:
 
 ```bash
-pip install falkordb-pyg
+pip install 'falkordb-pyg[torch]>=0.3.0'
 ```
 
-Or install with PyTorch and PyG included (CPU-only defaults):
+The `[torch]` extra installs PyTorch and PyG. Follow the [PyTorch](https://pytorch.org/get-started/locally/) and [PyG](https://pytorch-geometric.readthedocs.io/en/latest/install/installation.html) installation guides to choose wheels for your platform and CUDA version. On Linux, the default PyTorch wheel is a CUDA build; for CPU-only wheels, install `torch` first:
 
 ```bash
-pip install 'falkordb-pyg[torch]'
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install 'falkordb-pyg[torch]>=0.3.0'
 ```
 
-> **Requires:** Python ≥ 3.10, PyTorch ≥ 2.0, PyTorch Geometric ≥ 2.4, FalkorDB Python client ≥ 1.0.
+Neighbor sampling (`NeighborLoader`, `LinkNeighborLoader`) also requires `pyg-lib` **or** `torch-sparse`. They are not available from PyPI for every platform; install the wheel that matches your installed `torch` version and CPU/CUDA build from PyG's wheel index. For example, for `torch` 2.15.0 CPU:
+
+```bash
+pip install pyg-lib -f https://data.pyg.org/whl/torch-2.15.0+cpu.html
+```
+
+Without one of them, `NeighborLoader` raises `ImportError: 'NeighborSampler' requires either 'pyg-lib' or 'torch-sparse'`.
+
+<Note>
+**Requires:** Python ≥ 3.10, PyTorch ≥ 2.0, PyTorch Geometric ≥ 2.4, FalkorDB Python client ≥ 1.0.
+</Note>
 
 ## Quick Start
 
@@ -46,23 +56,28 @@ docker run -p 6379:6379 falkordb/falkordb:latest
 
 ### 2. Load data into FalkorDB
 
+Create the nodes and edges in one statement, binding them to variables instead of addressing them by internal ID. Each paper also gets its own `paper_id` key so you can find it later. Run this against an empty `papers` graph:
+
 ```python
 from falkordb import FalkorDB
 
 db = FalkorDB(host="localhost", port=6379)
 graph = db.select_graph("papers")
 
-# Create nodes with features and labels
-graph.query("CREATE (:paper {x: [1.0, 0.0, 1.0], y: 0})")
-graph.query("CREATE (:paper {x: [0.0, 1.0, 0.5], y: 1})")
-
-# Create edges
 graph.query(
-    "MATCH (a:paper), (b:paper) "
-    "WHERE ID(a) = 0 AND ID(b) = 1 "
-    "CREATE (a)-[:cites]->(b)"
+    """
+    CREATE (p1:paper {paper_id: 1, x: [1.0, 0.0, 1.0], y: 0}),
+           (p2:paper {paper_id: 2, x: [0.0, 1.0, 0.5], y: 1}),
+           (p3:paper {paper_id: 3, x: [0.5, 0.5, 0.0], y: 1}),
+           (p2)-[:cites]->(p1),
+           (p3)-[:cites]->(p1)
+    """
 )
 ```
+
+<Warning>
+Never rely on `ID(n)` being 0-based, contiguous, or stable — FalkorDB reuses internal IDs after deletes. Match on your own key property (for example `MERGE (p:paper {paper_id: 1})`) when you need to address a specific node.
+</Warning>
 
 ### 3. Create the remote backend
 
@@ -78,25 +93,74 @@ feature_store, graph_store = get_remote_backend(
 
 ### 4. Use with NeighborLoader
 
-```python
-from torch_geometric.loader import NeighborLoader
-import torch
+A freshly created backend reports no node or edge types: each store registers a type the first time it is accessed. **Prime the feature columns and edge types you intend to sample** before constructing a loader, otherwise the loader sees an empty graph. Priming is not free — the first access fetches and caches the whole feature column or the whole edge list.
 
-train_nodes = torch.tensor([0])
+PyG's `NeighborLoader` samples **incoming** edges of each seed node by default. The seed below is paper 1, which is cited by papers 2 and 3; its PyG index is looked up through the node ID mapper rather than assumed:
+
+```python
+import torch
+from torch_geometric.loader import NeighborLoader
+
+edge_type = ("paper", "cites", "paper")
+
+# Register the types with the stores (fetches and caches whole columns / edge lists).
+feature_store.get_tensor_size("paper", "x")
+feature_store.get_tensor_size("paper", "y")
+graph_store.get_edge_index(edge_type, layout="coo")
+
+# Translate a database node into its PyG index.
+result = graph.ro_query("MATCH (p:paper {paper_id: 1}) RETURN ID(p)")
+falkor_id = result.result_set[0][0]
+seed = graph_store.id_mapper("paper").falkor_to_pyg(falkor_id)
 
 loader = NeighborLoader(
     data=(feature_store, graph_store),
-    num_neighbors={("paper", "cites", "paper"): [10, 10]},
+    num_neighbors={edge_type: [10, 10]},
     batch_size=32,
-    input_nodes=("paper", train_nodes),
+    input_nodes=("paper", torch.tensor([seed])),
 )
 
 for batch in loader:
-    paper_x = batch["paper"].x
-    paper_y = batch["paper"].y
-    edge_index = batch["paper", "cites", "paper"].edge_index
+    paper_x = batch["paper"].x           # shape [3, 3]
+    paper_y = batch["paper"].y           # shape [3, 1], dtype torch.long
+    edge_index = batch[edge_type].edge_index  # the two incoming citations
     # ... forward pass, loss, backward ...
 ```
+
+The batch contains the seed and the two papers citing it, plus both `cites` edges.
+
+<Note>
+Batches are always `HeteroData`, even for a single-label graph. Call `batch.to_homogeneous()` if your model expects `batch.x` / `batch.edge_index`. Scalar properties such as `y` are returned as a `[num_nodes, 1]` column.
+</Note>
+
+## Current limitations
+
+- **Peak memory is O(graph), not O(batch).** The first access to a node property fetches that entire column, and the first access to an edge type fetches its entire edge list. Both stay cached for the life of the process. PyG's `NeighborSampler` also builds a full CSC in client memory, so the graph must fit in RAM.
+- **No schema auto-discovery.** A new backend reports no node types and no edge types; prime them as shown in [Quick Start step 4](#4-use-with-neighborloader).
+- **No edge features or edge weights.** Requesting a tensor for an edge type raises `NotImplementedError`.
+- **Caches are never invalidated automatically.** Neither store observes writes made after a value has been cached. See [Refreshing after graph changes](#refreshing-after-graph-changes).
+- **`num_workers` must be `0`.** Both stores hold a live connection and are not fork- or pickle-safe, so `num_workers > 0` is not supported.
+- **Feature properties must be uniform.** Every node carrying a label must define the property, with the same vector length and a numeric type. Violations raise an error naming the offending `ID(n)`.
+
+### Refreshing after graph changes
+
+After changing the graph — especially after adding or removing nodes or relationships — refresh **both** stores, because a change in the node set changes the FalkorDB-ID to PyG-index assignment:
+
+```python
+feature_store.clear_cache()  # drops cached feature tensors
+graph_store.clear_cache()    # drops cached edge indices and node ID mappers
+
+# Fetch the types you sample again.
+feature_store.get_tensor_size("paper", "x")
+feature_store.get_tensor_size("paper", "y")
+graph_store.get_edge_index(("paper", "cites", "paper"), layout="coo")
+
+# Recompute PyG indices from your own keys; the old ones may now point at other nodes.
+result = graph.ro_query("MATCH (p:paper {paper_id: 1}) RETURN ID(p)")
+seed = graph_store.id_mapper("paper").falkor_to_pyg(result.result_set[0][0])
+```
+
+Then rebuild any existing loaders with the recomputed `input_nodes`: a loader keeps its own sampling indices and does not see the refreshed topology, and PyG does not remap explicit index tensors. Recompute retained training, validation, and test splits the same way rather than reusing stale index tensors.
 
 ## API Reference
 
@@ -106,27 +170,54 @@ for batch in loader:
 from falkordb_pyg import get_remote_backend
 
 feature_store, graph_store = get_remote_backend(
-    host="localhost",           # FalkorDB / Redis hostname
-    port=6379,                  # FalkorDB / Redis port
-    graph_name="default",       # Graph name in FalkorDB
-    node_type_to_label=None,    # Dict[str, str] — PyG type → FalkorDB label
-    edge_type_to_rel=None,      # Dict[Tuple, str] — PyG edge triple → rel type
+    host="localhost",          # FalkorDB / Redis hostname
+    port=6379,                 # FalkorDB / Redis port
+    graph_name="default",      # Graph name in FalkorDB
+    node_type_to_label=None,   # Dict[str, str] — PyG node type → FalkorDB label
+    edge_type_to_rel=None,     # Dict[Tuple[str, str, str], str] — PyG edge triple → rel type
+    dtypes=None,               # Dict[Tuple[str, str], torch.dtype] — (PyG node type, property) → dtype
+    read_only=True,            # Use GRAPH.RO_QUERY for reads
+    graph=None,                # Reuse an existing falkordb.Graph handle
 )
 ```
 
 Returns a `(FalkorDBFeatureStore, FalkorDBGraphStore)` tuple.
 
+Reads use `GRAPH.RO_QUERY` by default so a replica can serve them. Set `read_only=False` if your server does not support that command.
+
+`dtypes` overrides dtype inference per property. It is keyed by the PyG node type, not by the FalkorDB label it maps to.
+
+For an authenticated or TLS connection, create the client yourself and pass an existing graph handle:
+
+```python
+from falkordb import FalkorDB
+from falkordb_pyg import get_remote_backend
+
+db = FalkorDB(host="localhost", port=6379, username="user", password="password", ssl=True)
+feature_store, graph_store = get_remote_backend(graph=db.select_graph("papers"))
+```
+
+Both stores share the supplied handle; `host`, `port`, and `graph_name` are ignored when `graph` is provided.
+
+Database labels, relationship types, and feature property names must be non-empty strings without backticks or null characters. Names containing spaces or hyphens are supported.
+
 ### `FalkorDBFeatureStore`
 
-Implements [`torch_geometric.data.FeatureStore`](https://pytorch-geometric.readthedocs.io/en/latest/modules/data.html#torch_geometric.data.FeatureStore).
+Implements [`torch_geometric.data.FeatureStore`](https://pytorch-geometric.readthedocs.io/en/latest/modules/data.html#torch_geometric.data.FeatureStore) for node features.
 
 | Method | Description |
 |---|---|
-| `_get_tensor(attr)` | Fetch a node-feature tensor (lazy, cached) |
-| `_put_tensor(tensor, attr)` | Store a tensor in the local cache |
-| `_remove_tensor(attr)` | Remove a cached tensor |
-| `_get_tensor_size(attr)` | Return the shape of a tensor |
+| `get_tensor(group_name, attr_name, index=None)` | Fetch a node-feature tensor (whole column on first access, then cached) |
+| `store[group_name, attr_name]` | Shorthand for `get_tensor` |
+| `get_tensor_size(group_name, attr_name)` | Full shape of the stored feature matrix; also registers the attribute |
+| `put_tensor(tensor, group_name, attr_name)` | Store a tensor in the local cache (does not write to FalkorDB) |
+| `remove_tensor(group_name, attr_name)` | Evict a cached tensor |
+| `multi_get_tensor(attrs)` | Fetch several tensors |
+| `view(group_name)` | Attribute-style access, for example `store.view("paper").x` |
 | `get_all_tensor_attrs()` | List all registered `TensorAttr` objects |
+| `clear_cache(group_name=None, attr_name=None)` | Drop cached tensors so the next read hits FalkorDB |
+
+The `_`-prefixed methods (`_get_tensor`, `_put_tensor`, …) are PyG abstract-class hooks, not a consumer API — call the public methods above.
 
 **Constructor:**
 
@@ -134,8 +225,14 @@ Implements [`torch_geometric.data.FeatureStore`](https://pytorch-geometric.readt
 FalkorDBFeatureStore(
     graph,                     # falkordb.Graph instance
     node_type_to_label=None,   # Optional Dict[str, str]
+    dtypes=None,               # Optional Dict[Tuple[str, str], torch.dtype]
+    read_only=True,            # Use GRAPH.RO_QUERY
 )
 ```
+
+**Dtypes.** Vector properties default to `torch.float`. Scalar columns containing only integers become `torch.long`, boolean-only columns become `torch.bool`, and other numeric scalar columns become `torch.float`. Override the inferred dtype per property with `dtypes`.
+
+If no nodes match a label, the store warns and returns an empty tensor — check the label spelling and `node_type_to_label`.
 
 ### `FalkorDBGraphStore`
 
@@ -143,10 +240,18 @@ Implements [`torch_geometric.data.GraphStore`](https://pytorch-geometric.readthe
 
 | Method | Description |
 |---|---|
-| `_get_edge_index(attr)` | Fetch a COO edge index (lazy, cached) |
-| `_put_edge_index(edge_index, attr)` | Store a COO edge index in the local cache |
-| `_remove_edge_index(attr)` | Remove a cached edge index |
-| `get_all_edge_attrs()` | List all registered `EdgeAttr` objects |
+| `get_edge_index(edge_type, layout=...)` | Fetch and cache a COO edge index from FalkorDB, or retrieve a cached layout |
+| `put_edge_index(edge_index, edge_type, layout=...)` | Replace cached topology with a COO, CSR, or CSC index without writing to FalkorDB |
+| `remove_edge_index(edge_type, layout=...)` | Evict all cached layouts for the edge type without deleting relationships |
+| `coo()`, `csr()`, `csc()` | View registered edge types in the requested layout using PyG conversion |
+| `get_all_edge_attrs()` | List copies of the registered `EdgeAttr` objects |
+| `id_mapper(node_type)` | Return the `NodeIDMapper` that translates between FalkorDB node IDs and PyG indices |
+| `clear_cache(edge_type=None)` | Clear one edge type, or all edge data and node ID mappers when called without arguments |
+| `dropped_edges` | Dict of edge type → number of edges dropped when its cached COO index was fetched |
+
+Pass `layout="coo"` to read and cache edges from FalkorDB. A direct CSR or CSC lookup requires that layout to already be cached; use `csr(store=True)` or `csc(store=True)` to cache a conversion first. If you specify a `size` on lookup, it must match the stored dimensions. COO reads from FalkorDB are not guaranteed to be sorted; requesting `is_sorted=True` requires a COO index cached with that flag.
+
+When fetching an edge type, the store warns if no relationships match (and registers an empty edge type), or if it drops edges whose endpoints cannot be mapped to the source or destination node type. `graph_store.dropped_edges[edge_type]` records how many edges were dropped for the cached COO index; clearing, removing, or replacing that cached topology removes its count until the next fetch.
 
 **Constructor:**
 
@@ -154,8 +259,21 @@ Implements [`torch_geometric.data.GraphStore`](https://pytorch-geometric.readthe
 FalkorDBGraphStore(
     graph,                     # falkordb.Graph instance
     node_type_to_label=None,   # Optional Dict[str, str]
-    edge_type_to_rel=None,     # Optional Dict[Tuple[str,str,str], str]
+    edge_type_to_rel=None,     # Optional Dict[Tuple[str, str, str], str]
+    read_only=True,            # Use GRAPH.RO_QUERY
 )
+```
+
+### `FalkorDBTensorAttr`
+
+A [`TensorAttr`](https://pytorch-geometric.readthedocs.io/en/latest/modules/data.html#torch_geometric.data.TensorAttr) subclass whose `index` defaults to `None` instead of `UNSET`. The feature store uses it as its attribute class, so `store.get_tensor("paper", "x")` works without specifying an index.
+
+```python
+import torch
+from falkordb_pyg import FalkorDBTensorAttr
+
+attr = FalkorDBTensorAttr(group_name="paper", attr_name="x")
+attr_indexed = FalkorDBTensorAttr(group_name="paper", attr_name="x", index=torch.tensor([0, 1, 2]))
 ```
 
 ### `NodeIDMapper`
@@ -163,26 +281,37 @@ FalkorDBGraphStore(
 Bidirectional mapping between FalkorDB internal node IDs and contiguous 0-based PyG indices.
 
 ```python
-from falkordb_pyg.utils import NodeIDMapper
+from falkordb_pyg import NodeIDMapper
 
 mapper = NodeIDMapper(falkordb_ids=[100, 200, 300])
 mapper.falkor_to_pyg(200)  # -> 1
 mapper.pyg_to_falkor(1)    # -> 200
-mapper.num_nodes            # -> 3
+mapper.num_nodes           # -> 3
 ```
 
 ## Node ID Remapping
 
-FalkorDB assigns internal integer IDs to nodes that may not be contiguous or start at zero. `falkordb-pyg` transparently builds a `NodeIDMapper` for each node type on first access, converting FalkorDB IDs to contiguous PyG indices. Edges referencing IDs not present in the mapper are silently dropped.
+FalkorDB assigns internal integer IDs to nodes that may not be contiguous or start at zero. `falkordb-pyg` builds a `NodeIDMapper` for each node type on first access, assigning contiguous PyG indices in FalkorDB ID order. Feature rows use the same order, so features and topology stay aligned as long as both stores are refreshed together.
+
+To map a prediction back to the database node it came from:
+
+```python
+mapper = graph_store.id_mapper("paper")
+falkor_id = mapper.pyg_to_falkor(pyg_index)
+```
+
+The edge query only matches relationships between the source and destination labels of the edge type, so an edge is dropped only when an endpoint is missing from an already-cached node ID mapper — usually because nodes were added after that mapper was built. Dropped edges produce a warning and a count in `graph_store.dropped_edges[edge_type]`; follow [Refreshing after graph changes](#refreshing-after-graph-changes) to rebuild the mappers and fetch the data again.
 
 ## Example: Training GraphSAGE
 
-See [`examples/train_example.py`](https://github.com/FalkorDB/falkordb-pyg/blob/main/examples/train_example.py) for a complete GraphSAGE training script that:
+See [`examples/train_example.py`](https://github.com/FalkorDB/falkordb-pyg/blob/v0.3.0/examples/train_example.py) for a complete GraphSAGE training script. It:
 
 1. Populates FalkorDB with a synthetic paper-citation graph
 2. Creates a remote backend with `get_remote_backend`
-3. Fetches features and edge indices lazily
-4. Trains a two-layer GraphSAGE classifier
+3. Fetches the full feature tensors and edge index up front
+4. Trains a two-layer GraphSAGE classifier in full batches
+
+It does not mini-batch through a `NeighborLoader`; use the [Quick Start](#4-use-with-neighborloader) pattern for loader-based training.
 
 ## Reference
 
@@ -195,18 +324,21 @@ See [`examples/train_example.py`](https://github.com/FalkorDB/falkordb-pyg/blob/
 
 <AccordionGroup>
   <Accordion title="What is falkordb-pyg used for?">
-    It enables you to train **Graph Neural Networks** (GNNs) directly on graphs stored in FalkorDB using PyTorch Geometric's remote backend interface, without exporting data to files first.
+    It lets you train **Graph Neural Networks** (GNNs) with PyTorch Geometric on graphs stored in FalkorDB, using PyG's remote backend interface instead of exporting the graph to files first. Features and topology are read with Cypher and cached in client memory.
   </Accordion>
   <Accordion title="What are the minimum version requirements?">
-    You need **Python >= 3.10**, **PyTorch >= 2.0**, **PyTorch Geometric >= 2.4**, and **FalkorDB Python client >= 1.0**. Install with `pip install falkordb-pyg` or `pip install 'falkordb-pyg[torch]'` for bundled PyTorch.
+    You need **Python >= 3.10**, **PyTorch >= 2.0**, **PyTorch Geometric >= 2.4**, and **FalkorDB Python client >= 1.0**. Install with `pip install 'falkordb-pyg[torch]>=0.3.0'`. Neighbor sampling also needs `pyg-lib` or `torch-sparse` from PyG's wheel index.
   </Accordion>
   <Accordion title="Does falkordb-pyg support heterogeneous graphs?">
-    Yes, it fully supports **heterogeneous graphs** with multiple node and edge types. Use the `node_type_to_label` and `edge_type_to_rel` parameters in `get_remote_backend` to map PyG types to FalkorDB labels.
+    Yes, it supports **heterogeneous graphs** with multiple node and edge types. Use `node_type_to_label` and `edge_type_to_rel` in `get_remote_backend` to map PyG types to FalkorDB labels and relationship types. Edge features and edge weights are not supported.
   </Accordion>
   <Accordion title="How does node ID remapping work?">
-    FalkorDB assigns internal integer IDs that may not be contiguous. The `NodeIDMapper` automatically builds a bidirectional mapping between FalkorDB IDs and contiguous 0-based PyG indices on first access.
+    FalkorDB assigns internal integer IDs that may not be contiguous. The graph store builds a `NodeIDMapper` per node type on first access, mapping FalkorDB IDs to contiguous 0-based PyG indices. Use `graph_store.id_mapper(node_type)` to translate in either direction, and look nodes up by your own key property rather than by `ID(n)`.
   </Accordion>
   <Accordion title="Can I use standard PyG data loaders with this backend?">
-    Yes, the remote backend works as a **drop-in replacement** with `NeighborLoader`, `LinkNeighborLoader`, and any other PyG data loader that accepts a `(FeatureStore, GraphStore)` tuple.
+    Yes — `NeighborLoader`, `LinkNeighborLoader`, and other loaders that accept a `(FeatureStore, GraphStore)` tuple work, with some requirements: prime the node features and edge types first (there is no schema auto-discovery), install `pyg-lib` or `torch-sparse`, and keep `num_workers=0`. The whole graph is cached in client memory, so it must fit in RAM.
+  </Accordion>
+  <Accordion title="What happens if the graph changes while I am training?">
+    Nothing is invalidated automatically. Call `clear_cache()` on **both** the feature store and the graph store, fetch the feature columns and edge types again, and rebuild any existing loaders.
   </Accordion>
 </AccordionGroup>

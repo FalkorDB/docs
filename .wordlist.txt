@@ -598,6 +598,9 @@ ontology
 OpenAI
 OpenAIClient
 OpenAPI
+OpenClaw
+openclaw
+OpenClaw's
 OpenCypher
 openCypher
 opencypher
@@ -737,6 +740,7 @@ Rossi
 rpad
 RSALv
 rTrim
+RubyGems
 Rueian
 rueidis
 runnable
@@ -948,6 +952,7 @@ WaitingQueries
 walkthrough
 WCC
 weightProp
+WhatsApp
 whitespace
 Winkler
 WORKS
@@ -1007,9 +1012,11 @@ BSD
 RESP
 valkey
 Valkey's
-Jepsen
 Lua
 MVCC
-serializability
 timeout
 DEBUG
+backticks
+CSR
+dtype
+dtypes
