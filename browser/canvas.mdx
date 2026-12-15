@@ -509,12 +509,13 @@ screen size.
 
 ### Rendering order
 
-Both renderers draw graph content in this order: selected-link glows, link
-bodies and arrows, node bodies, node selection glows, node borders, node
-captions, then link titles. In 2D, link and node bodies cover selected-link
-glows. In 3D, the main camera-facing link glow uses depth testing, so graph
-geometry can hide it; the glow does not write to the depth buffer. The
-core-masked rear-arrow halo is an additional pass within the glow layer.
+The 2D order is selected-link glows, link bodies and arrows, node bodies, node
+selection glows, node borders, node captions, then link titles. Link and node
+bodies cover the 2D selected-link glow. The 3D order is link bodies and arrows,
+link glows, node bodies, node selection glows, node borders, node captions,
+then link titles. The 3D main camera-facing link glow and core-masked
+rear-arrow halo use depth testing without writing to the depth buffer, so node
+bodies can occlude them.
 
 Within links and nodes separately, elements that are not selected draw in
 ascending ID order. Selected elements draw after them in selection order, with
