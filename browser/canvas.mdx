@@ -495,10 +495,12 @@ single camera-facing rounded ribbon spanning the shaft and full arrow; its
 spread is capped using the path length normalized to a reference screen scale
 and a fixed screen-space maximum. The ribbon follows curved paths, preserves
 internal gaps in dashed links, and uses arrow-core masking so the halo does not
-widen the shaft or tint the arrow face. It depth-tests without writing to the
-depth buffer, allowing node bodies to occlude it. The `isLinkSelected`
-predicate controls selection; include hover in that predicate if hovered links
-should glow too.
+widen the shaft or tint the arrow face. At the arrow base, the halo ends flush
+with the native base instead of adding a rounded cap behind it; the tapered
+halo and tip cap are preserved. It depth-tests without writing to the depth
+buffer, allowing node bodies to occlude it. The `isLinkSelected` predicate
+controls selection; include hover in that predicate if hovered links should
+glow too.
 
 2D node, link, and arrow halos use gradients calibrated to the default 3D
 camera view. In 3D, perspective and camera distance change their projected
