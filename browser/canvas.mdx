@@ -497,11 +497,12 @@ screen-space maximum. Halo caps extend beyond the shaft endpoint and arrow tip
 with a stable projected extension at near and far perspective distances. The
 arrow-tip extension ends at a flat cross-section; ordinary shaft and dash ends
 remain rounded. The halo retains a shaft-width cross-section at the arrow base
-for a smooth transition into the cone. A separate core-masked rear-arrow halo
-pass reveals the glow without widening the shaft or tinting the arrow face.
-Internal gaps in dashed links remain open. The `isLinkSelected` predicate
-controls selection; include hover in that predicate if hovered links should
-glow too.
+for a smooth transition into the cone. Its axial visibility blend keeps the
+glow visible when viewing along the link. A separate core-masked rear-arrow
+halo pass reveals the glow without widening the shaft or tinting the arrow
+face. Internal gaps in dashed links remain open. The `isLinkSelected`
+predicate controls selection; include hover in that predicate if hovered links
+should glow too.
 
 2D node, link, and arrow halos use gradients calibrated to the default 3D
 camera view. In 3D, perspective and camera distance change their projected
