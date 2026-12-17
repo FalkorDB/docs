@@ -11,7 +11,7 @@ description: "Use CocoIndex to declare nodes and relationships in Python and kee
 Use CocoIndex with FalkorDB when you want to:
 
 - build a knowledge graph from documents, notes, or other sources, for example with an LLM that extracts entities and relationships
-- keep the graph in step with its sources, so that an edited source updates its part of the graph and a removed source's nodes and relationships are deleted
+- keep the graph in step with its sources, so that an edited source updates its part of the graph and the nodes and relationships that a removed source declared are deleted
 - skip work on unchanged sources: a function marked `@coco.fn(memo=True)` doesn't run again while its input and code are unchanged
 
 ## Installation
@@ -22,23 +22,26 @@ Use Python 3.11 or later. Install CocoIndex with its FalkorDB extra:
 pip install -U "cocoindex[falkordb]"
 ```
 
-If you don't already have a FalkorDB instance, start one locally with Docker:
+If you don't already have a FalkorDB instance, start one locally with Docker. The named volume keeps the graph when the container is stopped or recreated:
 
 ```bash
-docker run --rm -p 127.0.0.1:6379:6379 falkordb/falkordb:latest
+docker run -d --name cocoindex-falkordb -p 127.0.0.1:6379:6379 \
+  -v cocoindex-falkordb-data:/var/lib/falkordb/data falkordb/falkordb:latest
 ```
 
-CocoIndex keeps its own state, a record of what each run wrote, in a local LMDB database. Set its path with this line in the `.env` file in the project directory (create the file if there is none), which the `cocoindex` command-line tool loads:
+CocoIndex keeps its own state, a record of what each run wrote, in a local LMDB database. Put these two lines in the `.env` file in the project directory, each on its own line (create the file if there is none). The `cocoindex` command-line tool loads the file. `COCOINDEX_DB` sets the path of CocoIndex's database, and `FALKORDB_URI` is the FalkorDB address that the program below reads:
 
 ```text
 COCOINDEX_DB=./cocoindex.db
+FALKORDB_URI=falkor://localhost:6379
 ```
 
 ## Quickstart: Declare nodes and relationships
 
-This program, adapted from the example in the CocoIndex FalkorDB connector reference, declares a `Document` node, two `Entity` nodes, and a `RELATIONSHIP` edge between the two entities in the `knowledge_graph` graph. Save it as `main.py`:
+This program, adapted from the example in the CocoIndex FalkorDB connector reference, declares a `Document` node, two `Entity` nodes, and a `RELATIONSHIP` edge between the two entities in the `cocoindex_quickstart` graph. Save it as `main.py`:
 
 ```python
+import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -69,8 +72,8 @@ class RelationshipRow:
 @coco.lifespan
 async def coco_lifespan(builder: coco.EnvironmentBuilder) -> AsyncIterator[None]:
     factory = falkordb.ConnectionFactory(
-        uri="falkor://localhost:6379",
-        graph="knowledge_graph",
+        uri=os.environ["FALKORDB_URI"],
+        graph="cocoindex_quickstart",
     )
     builder.provide(KG_DB, factory)
     yield
@@ -115,7 +118,7 @@ async def kg_app_main() -> None:
 kg_app = coco.App(coco.AppConfig(name="kg_app"), kg_app_main)
 ```
 
-- `ConnectionFactory` holds the FalkorDB URI and the graph name. CocoIndex identifies what it manages by the context key's name (`kg_db`), so keep the name stable across runs.
+- `ConnectionFactory` holds the FalkorDB URI and the graph name. CocoIndex identifies what it manages by the context key's name (`kg_db`) and the label, so keep the name stable across runs. The URI and the graph name aren't part of that identity: see [Move to another graph](#move-to-another-graph).
 - `mount_node_target()` declares a node label and its primary key property. `mount_relationship_target()` declares a relationship type between two node targets.
 - `declare_record()` and `declare_relationship()` declare the nodes and the edges that should exist.
 
@@ -130,7 +133,7 @@ Then query the graph with the FalkorDB Python client:
 ```python
 from falkordb import FalkorDB
 
-graph = FalkorDB(host="localhost", port=6379).select_graph("knowledge_graph")
+graph = FalkorDB(host="localhost", port=6379).select_graph("cocoindex_quickstart")
 result = graph.query(
     "MATCH (a:Entity)-[r:RELATIONSHIP]->(b:Entity) "
     "RETURN a.value, r.predicate, b.value"
@@ -149,32 +152,45 @@ CocoIndex also creates an index on the primary key property of each node label a
 
 Change the predicate from `"writes_to"` to `"stores_graphs_in"`, delete the `documents.declare_record(...)` call, and run `cocoindex update main.py` again. CocoIndex updates the edge's `predicate` property and deletes the `Document` node, because the code no longer declares it.
 
+<Warning>
+A node or relationship target owns its whole label or relationship type in the graph, unless it is mounted with `managed_by="user"`. When its `mount_node_target()` or `mount_relationship_target()` call is removed, when its primary key changes, or when `cocoindex drop` runs, CocoIndex deletes every node with that label (with `DETACH DELETE`, so their relationships go too) or every relationship of that type. That includes nodes and relationships that CocoIndex never wrote. In the step above, delete only the `declare_record()` call: removing the `documents = ...` mount as well would delete every `Document` node in the graph. Give CocoIndex a graph of its own, as the quickstart does with `cocoindex_quickstart`, and mount labels that other data shares with `managed_by="user"`.
+</Warning>
+
 In a real pipeline, the declarations come from your sources. Typically a function marked `@coco.fn(memo=True)` processes each source item and declares its nodes and relationships, so an edited item updates its part of the graph and the nodes and relationships of a removed item are deleted. The [meeting notes graph example](https://github.com/cocoindex-io/cocoindex/tree/main/examples/meeting_notes_graph_falkordb) builds a graph this way from Markdown meeting notes in Google Drive: an LLM extracts meetings, people, and tasks, entity resolution merges different spellings of a person's name, and CocoIndex writes `Meeting`, `Person`, and `Task` nodes with `ATTENDED`, `DECIDED`, and `ASSIGNED_TO` relationships.
+
+CocoIndex compares each run with its saved state, not with the graph. If the graph loses its data while `cocoindex.db` stays, for example in a new container without the volume, a plain `cocoindex update` sees nothing to change and writes nothing, not even the indexes. Run `cocoindex update --reset main.py` once: it drops CocoIndex's saved state for `kg_app` and the objects it manages in the graph, and then writes everything again.
 
 ## Relationships
 
-- `from_id` and `to_id` are primary key values of the endpoint nodes. The connector uses `MERGE` for the endpoints, so a missing endpoint node is created.
-- A relationship target doesn't need a schema. If `record` is omitted or has no primary key field, the connector derives the edge's ID from its two endpoints, so there is one edge of that type for each pair of nodes, and the fields of `record` still become the edge's properties. The meeting notes example declares its `ATTENDED` edges this way:
+`from_id` and `to_id` are primary key values of the endpoint nodes. The connector uses `MERGE` for the endpoints, so a missing endpoint node is created. No node target tracks a node created this way, so CocoIndex doesn't delete it when the edge or its source goes away: deleting a relationship removes only the edge. Declare each endpoint with `declare_record()` on its node target, as the quickstart does for both `Entity` nodes, so that it is deleted once nothing declares it.
 
-  ```python
-  attended_rel = await falkordb.mount_relationship_target(
-      KG_DB, "ATTENDED", person_table, meeting_table
-  )
+A relationship target doesn't need a schema. If `record` is omitted or has no primary key field, the connector derives the edge's ID from its endpoints, and the fields of `record` still become the edge's properties. The endpoint IDs must then be `int` or `str`; for other types, pass a `record` that carries the primary key. The derived ID follows the edge's direction, so there is one edge of the type for each ordered pair of nodes: between two `Entity` nodes A and B, an edge from A to B and an edge from B to A are two edges. The meeting notes example declares its `ATTENDED` edges this way:
 
-  attended_rel.declare_relationship(
-      from_id=canonical,
-      to_id=m.meeting_id,
-      record=AttendedRel(is_organizer=is_organizer),
-  )
-  ```
+```python
+attended_rel = await falkordb.mount_relationship_target(
+    KG_DB, "ATTENDED", person_table, meeting_table
+)
 
-- The connector writes each batch as separate queries, in this order: nodes to create or update, relationships to create or update, relationships to delete, and nodes to delete. An edge's endpoints therefore exist when the edge is written.
+attended_rel.declare_relationship(
+    from_id=canonical,
+    to_id=m.meeting_id,
+    record=AttendedRel(is_organizer=is_organizer),
+)
+```
+
+The connector writes each batch as separate queries, in this order: nodes to create or update, relationships to create or update, relationships to delete, and nodes to delete. An edge's endpoints therefore exist when the edge is written.
 
 ## Connections and multiple graphs
 
-The `uri` is passed to the FalkorDB Python client's `from_url()`. Put credentials in it, as in `falkor://username:password@host:6379`, and use the `falkors://` scheme for TLS.
+The `uri` is passed to the FalkorDB Python client's `from_url()`. Keep it out of your code: the quickstart reads it from the `FALKORDB_URI` line in `.env`, and `.env` belongs out of version control. For a server with a password, put the credentials in that line, as in `FALKORDB_URI=falkor://username:password@host:6379`, and percent-encode special characters in them, for example `@` as `%40` and `/` as `%2F`. Use the `falkors://` scheme for TLS.
+
+The graph name must match `[a-zA-Z_][a-zA-Z0-9_]*`. `ConnectionFactory` raises a `ValueError` for any other name, even one that FalkorDB accepts, such as `kg-prod`.
 
 To write to several graphs on one FalkorDB instance, create one `ConnectionFactory` for each graph and provide each under its own context key. CocoIndex tracks each graph separately, so changes to one never affect the other.
+
+### Move to another graph
+
+If you change the graph name or the URI under the same context key, CocoIndex treats every record as already written. Nothing reaches the new graph, not even the indexes, and the old graph keeps its data. To move to another graph, first run `cocoindex drop main.py` while the code still names the old graph. That deletes what CocoIndex manages there (see the warning above). Then change the name and run `cocoindex update main.py`. Running `cocoindex drop` or `cocoindex update --reset` after the change acts on the new graph instead, and leaves the old graph's data in place.
 
 ## Reference
 
@@ -197,7 +213,7 @@ To write to several graphs on one FalkorDB instance, create one `ConnectionFacto
     It needs no database server. CocoIndex keeps its state in a local LMDB database at the path set by the `COCOINDEX_DB` environment variable.
   </Accordion>
   <Accordion title="What happens to nodes and relationships when a source changes or is removed?">
-    On the next run, CocoIndex updates the nodes and relationships that the changed source now declares and deletes the ones that are no longer declared. Nodes and relationships of unchanged sources are left as they are.
+    On the next run, CocoIndex updates the nodes and relationships that the changed source now declares and deletes the ones that are no longer declared. Nodes and relationships of unchanged sources are left as they are. A node that exists only because a relationship's `MERGE` created it isn't deleted; declare it on its node target to have it tracked.
   </Accordion>
   <Accordion title="Can one FalkorDB instance hold several CocoIndex graphs?">
     Yes. Create one `ConnectionFactory` for each graph name and provide each under its own context key. Each graph is tracked separately.
