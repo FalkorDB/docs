@@ -164,6 +164,8 @@ CocoIndex compares each run with its saved state, not with the graph. If the gra
 
 `from_id` and `to_id` are primary key values of the endpoint nodes. The connector uses `MERGE` for the endpoints, so a missing endpoint node is created. No node target tracks a node created this way, so CocoIndex doesn't delete it when the edge or its source goes away: deleting a relationship removes only the edge. Declare each endpoint with `declare_record()` on its node target, as the quickstart does for both `Entity` nodes, so that it is deleted once nothing declares it.
 
+Deleting a node also deletes its relationships, because the connector deletes nodes with `DETACH DELETE`. That includes a relationship that a source still declares. CocoIndex doesn't write that relationship again, even after the node is declared again, because the relationship's own declaration hasn't changed. Keep a node declared for as long as any relationship points to it. To restore relationships lost this way, run `cocoindex update --full-reprocess main.py`, which runs every function again, including LLM and embedding calls.
+
 A relationship target doesn't need a schema. If `record` is omitted or has no primary key field, the connector derives the edge's ID from its endpoints, and the fields of `record` still become the edge's properties. The endpoint IDs must then be `int` or `str`; for other types, pass a `record` that carries the primary key. The derived ID follows the edge's direction, so there is one edge of the type for each ordered pair of nodes: between two `Entity` nodes A and B, an edge from A to B and an edge from B to A are two edges. The meeting notes example declares its `ATTENDED` edges this way:
 
 ```python
@@ -213,7 +215,7 @@ If you change the graph name or the URI under the same context key, CocoIndex tr
     It needs no database server. CocoIndex keeps its state in a local LMDB database at the path set by the `COCOINDEX_DB` environment variable.
   </Accordion>
   <Accordion title="What happens to nodes and relationships when a source changes or is removed?">
-    On the next run, CocoIndex updates the nodes and relationships that the changed source now declares and deletes the ones that are no longer declared. Nodes and relationships of unchanged sources are left as they are. A node that exists only because a relationship's `MERGE` created it isn't deleted; declare it on its node target to have it tracked.
+    On the next run, CocoIndex updates the nodes and relationships that the changed source now declares and deletes the ones that are no longer declared. Nodes and relationships of unchanged sources are left as they are, with one exception: deleting a node also deletes its relationships, including ones that a source still declares (see [Relationships](#relationships)). A node that exists only because a relationship's `MERGE` created it isn't deleted; declare it on its node target to have it tracked.
   </Accordion>
   <Accordion title="Can one FalkorDB instance hold several CocoIndex graphs?">
     Yes. Create one `ConnectionFactory` for each graph name and provide each under its own context key. Each graph is tracked separately.
