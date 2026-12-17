@@ -1012,6 +1012,10 @@ BSD
 RESP
 valkey
 Valkey's
+Lua
+MVCC
+timeout
+DEBUG
 backticks
 CSR
 dtype

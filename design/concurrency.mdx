@@ -39,6 +39,10 @@ flowchart LR
 
 In the diagram above, readers A, B and C execute concurrently on threads from the shared pool and observe the graph state as it was when their query started. Writers X and Y are queued and executed one after the other, so concurrent writes to the same graph never interleave.
 
+<Note>
+  In FalkorDB 6.4 and later, reads and writes on the same graph run at the same time and do not wait for each other. Writes to one graph are still applied one at a time. See [Multi-Version Concurrency Control (MVCC)](/design/mvcc).
+</Note>
+
 ## Single Query Atomicity
 
 Every query that modifies the graph — using any combination of `CREATE`, `SET`, `DELETE`, or `MERGE` — is **atomic**. The entire query either succeeds completely or fails without applying any partial changes. There is no scenario where a failed query leaves the graph in an intermediate state.
