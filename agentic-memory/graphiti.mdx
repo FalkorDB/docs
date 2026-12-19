@@ -35,7 +35,7 @@ Graphiti provides a powerful abstraction layer for building knowledge graphs tha
 
 ### Prerequisites
 
-- Python 3.10 or higher
+- Python 3.11 or higher
 - FalkorDB instance (Cloud or self-hosted)
 - OpenAI API key (for embeddings and LLM features)
 
@@ -44,169 +44,176 @@ Graphiti provides a powerful abstraction layer for building knowledge graphs tha
 Install Graphiti with FalkorDB support:
 
 ```bash
-pip install graphiti-core[falkordb]
+pip install 'graphiti-core[falkordb]>=1.0,<2'
 ```
 
 ### Quick Start Example
 
-Here's a complete example to get you started with Graphiti and FalkorDB:
+This example uses the Graphiti 1.x API. Each operation that reads or writes graph data must specify its group.
 
 ```python
 import asyncio
 from datetime import datetime
+
 from graphiti_core import Graphiti
+from graphiti_core.driver.falkordb_driver import FalkorDriver
 from graphiti_core.nodes import EpisodeType
 
+
 async def main():
-    # Initialize Graphiti with FalkorDB
-    graphiti = Graphiti(
-        uri="falkor://localhost:6379",  # Your FalkorDB connection string
-        # For FalkorDB Cloud:
-        # uri="falkor://your-instance.falkordb.cloud:6379",
-        # username="default",
-        # password="your-password"
+    driver = FalkorDriver(
+        host="localhost",
+        port=6379,
+        username=None,
+        password=None,
     )
+    graphiti = Graphiti(graph_driver=driver)
+    group_id = "quickstart"
 
-    # Build indices (run once during setup)
-    await graphiti.build_indices_and_constraints()
+    try:
+        # Build indices once during setup.
+        await graphiti.build_indices_and_constraints()
 
-    # Add an episode (information to be stored in the graph)
-    episode_body = """
-    Alice met Bob at the AI conference in San Francisco on March 15, 2024.
-    They discussed the latest developments in graph databases and decided to 
-    collaborate on a new project using FalkorDB.
-    """
+        episode_body = (
+            "Alice met Bob at an AI conference. They discussed graph databases "
+            "and decided to collaborate on a project using FalkorDB."
+        )
 
-    await graphiti.add_episode(
-        name="Conference Meeting",
-        episode_body=episode_body,
-        episode_type=EpisodeType.text,
-        reference_time=datetime(2024, 3, 15),
-        source_description="Conference notes"
-    )
+        await graphiti.add_episode(
+            name="Conference Meeting",
+            episode_body=episode_body,
+            source=EpisodeType.text,
+            reference_time=datetime(2024, 3, 15),
+            source_description="Conference notes",
+            group_id=group_id,
+        )
 
-    # Search the knowledge graph
-    search_results = await graphiti.search(
-        query="What did Alice and Bob discuss?",
-        num_results=5
-    )
+        search_results = await graphiti.search(
+            "What did Alice and Bob discuss?",
+            group_ids=[group_id],
+            limit=5,
+        )
 
-    print("Search Results:")
-    for result in search_results:
-        print(f"- {result}")
+        for edge in search_results.edges:
+            print(f"- {edge.fact}")
+    finally:
+        await graphiti.close()
 
-    # Close the connection
-    await graphiti.close()
 
-# Run the example
 asyncio.run(main())
 ```
 
 ### Understanding the Code
 
-1. **Initialize Graphiti**: Connect to your FalkorDB instance with the connection URI
+1. **Initialize Graphiti**: Create a `FalkorDriver` and pass it to `Graphiti`
 2. **Build Indices**: Create necessary graph indices and constraints (one-time setup)
-3. **Add Episodes**: Store information as "episodes" - chunks of text or structured data with temporal context
-4. **Search**: Query the graph using natural language or specific parameters
+3. **Add Episodes**: Store text or structured data with temporal context and a required `group_id`
+4. **Search**: Query one or more groups with `group_ids`; `search()` returns a `SearchResults` object
 5. **Close**: Clean up connections when done
 
 ## Advanced Features
 
-### Hybrid Search
+### Search
 
-Graphiti supports multiple search types:
+Use `Graphiti.search()` for edge, node, episode, or community results. Choose a scope and read the matching field from the returned `SearchResults`:
 
 ```python
-# Node search - find specific entities
-nodes = await graphiti.retrieve_nodes(
-    query="Alice",
-    num_results=10
+edge_results = await graphiti.search(
+    "What did Alice and Bob discuss?",
+    group_ids=["quickstart"],
+    scope="edges",
+    limit=10,
 )
+for edge in edge_results.edges:
+    print(edge.fact)
 
-# Episode search - find specific conversations/events
-episodes = await graphiti.retrieve_episodes(
-    query="conference meeting",
-    num_results=5
+node_results = await graphiti.search(
+    "Alice",
+    group_ids=["quickstart"],
+    scope="nodes",
+    limit=10,
 )
-
-# Combined hybrid search
-results = await graphiti.search(
-    query="project collaboration",
-    num_results=10
-)
+for node in node_results.nodes:
+    print(node.name)
 ```
 
-### Temporal Queries
+`group_ids` is required. The `limit` parameter replaces the old `num_results` argument. `search()` can also search multiple scopes in one call, for example `scope=["edges", "nodes"]`.
 
-Query the graph at specific points in time:
+### Temporal Search
+
+Episodes retain their `reference_time`, and extracted facts have temporal validity fields. For example, filter edge results to facts whose `valid_at` date is on or before a given date with `SearchFilters`:
 
 ```python
 from datetime import datetime
 
-# Get the state of knowledge at a specific time
+from graphiti_core.search.search_filters import (
+    ComparisonOperator,
+    DateFilter,
+    SearchFilters,
+)
+
 results = await graphiti.search(
-    query="What projects was Alice working on?",
-    reference_time=datetime(2024, 3, 1),
-    num_results=5
+    "What projects was Alice working on?",
+    group_ids=["quickstart"],
+    search_filters=SearchFilters(
+        valid_at=[[
+            DateFilter(
+                date=datetime(2024, 3, 1),
+                comparison_operator=ComparisonOperator.less_than_equal,
+            )
+        ]]
+    ),
 )
 ```
 
 ### Multi-Tenant Architecture
 
-Create isolated graphs for different users or agents:
+Pass a distinct `group_id` when adding data for each user or agent, and search only the intended groups. FalkorDB maps each group ID to a graph:
 
 ```python
-# User 1's graph
-graphiti_user1 = Graphiti(
-    uri="falkor://localhost:6379",
-    graph_name="user1_memory"
+await graphiti.add_episode(
+    name="User 1 note",
+    episode_body="Alice is working on a graph database project.",
+    source=EpisodeType.text,
+    reference_time=datetime.now(),
+    source_description="User note",
+    group_id="user1",
 )
 
-# User 2's graph
-graphiti_user2 = Graphiti(
-    uri="falkor://localhost:6379",
-    graph_name="user2_memory"
+results = await graphiti.search(
+    "What is Alice working on?",
+    group_ids=["user1"],
 )
 ```
+
+FalkorDB uses the group ID `_` for its `default_db` graph. Group IDs must be non-empty and contain only ASCII letters, digits, hyphens, and underscores.
 
 ## Configuration Options
 
-### Connection Parameters
+### FalkorDB Connection
 
 ```python
-graphiti = Graphiti(
-    uri="falkor://localhost:6379",
-    username="your-username",  # For authenticated instances
+driver = FalkorDriver(
+    host="localhost",
+    port=6379,
+    username="default",
     password="your-password",
-    graph_name="my_graph",     # Custom graph name
-    llm_provider="openai",     # LLM provider for entity extraction
-    embedding_provider="openai" # Embedding provider for vector search
 )
+graphiti = Graphiti(graph_driver=driver)
 ```
 
-### Custom LLM Configuration
+For FalkorDB Cloud, use the instance host and credentials supplied for your deployment. Configure custom LLM behavior with an `LLMRuntime` passed as `llm_runtime`; see the [Graphiti LLM configuration documentation](https://help.getzep.com/graphiti/configuration/llm-configuration).
 
-```python
-from graphiti_core.llm_client import OpenAIClient
+## Upgrading from Graphiti 0.x
 
-llm_client = OpenAIClient(
-    api_key="your-openai-key",
-    model="gpt-4",
-    temperature=0.7
-)
-
-graphiti = Graphiti(
-    uri="falkor://localhost:6379",
-    llm_client=llm_client
-)
-```
+Graphiti 1.0 requires Python 3.11 or later and makes group IDs mandatory for graph reads and writes. Review the [official migration guide](https://github.com/getzep/graphiti/blob/v1.0.1/MIGRATION.md) before upgrading. In FalkorDB, the `_` group continues to use `default_db`; if your 0.x driver used a custom graph, follow the guide's steps to move records from `_` to a group matching that graph before upgrading.
 
 ## Best Practices
 
-1. **Batch Episodes**: When loading large amounts of data, batch your episodes for better performance
+1. **Batch Episodes**: Use bulk or concurrent ingestion for large imports
 2. **Set Reference Times**: Always provide reference times for temporal tracking
 3. **Use Descriptive Names**: Give episodes meaningful names for easier retrieval
-4. **Index Strategy**: Build indices once during setup, not on every run
+4. **Index Strategy**: Build indices during setup, not on every run
 5. **Connection Pooling**: Reuse Graphiti instances when possible instead of creating new connections
 
 ## Troubleshooting
@@ -214,7 +221,7 @@ graphiti = Graphiti(
 ### Connection Issues
 
 If you can't connect to FalkorDB:
-- Verify your connection string format: `falkor://host:port`
+- Verify the `host` and `port` passed to `FalkorDriver`
 - Check if FalkorDB is running: `redis-cli ping`
 - Ensure credentials are correct for authenticated instances
 
@@ -242,16 +249,16 @@ If you can't connect to FalkorDB:
 
 <AccordionGroup>
   <Accordion title="What does 'temporally-aware' mean in the context of Graphiti?">
-    Temporally-aware means Graphiti tracks **how entities and relationships change over time**. Each episode includes a reference time, allowing you to query the state of knowledge at any point in history and understand the evolution of relationships.
+    Graphiti records each episode's reference time and tracks when extracted facts become valid or invalid. Use temporal search filters to narrow results by these validity dates.
   </Accordion>
   <Accordion title="How do I connect Graphiti to FalkorDB?">
-    Use the `falkor://` URI scheme when initializing Graphiti: `Graphiti(uri='falkor://localhost:6379')`. For FalkorDB Cloud, include credentials: `falkor://your-instance.falkordb.cloud:6379` with `username` and `password` parameters.
+    Create a `FalkorDriver` with your host, port, and credentials, then pass it to `Graphiti(graph_driver=driver)`. Specify a `group_id` for writes and `group_ids` for searches.
   </Accordion>
   <Accordion title="What is an 'episode' in Graphiti?">
     An episode is a unit of information stored in the knowledge graph - it can be text, a message, or structured data with temporal context. Graphiti processes episodes to extract entities and relationships, building the graph incrementally over time.
   </Accordion>
   <Accordion title="How does multi-tenancy work in Graphiti with FalkorDB?">
-    Create isolated graphs for different users or agents by specifying a unique `graph_name` parameter: `Graphiti(uri='falkor://localhost:6379', graph_name='user1_memory')`. Each graph is completely isolated, leveraging FalkorDB's native multi-graph support.
+    Use a distinct `group_id` for each user or agent. FalkorDB stores each group in its own graph; the `_` group maps to `default_db`.
   </Accordion>
   <Accordion title="Do I need to call build_indices_and_constraints every time I run my application?">
     No. Call `await graphiti.build_indices_and_constraints()` **once during initial setup** to create necessary graph indices and constraints. Subsequent runs of your application can skip this step.
