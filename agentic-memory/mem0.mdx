@@ -44,10 +44,16 @@ The mem0-falkordb plugin provides:
 
 ### Installation
 
-Install both Mem0 and the FalkorDB plugin:
+<Warning>
+  **Legacy integration:** `mem0-falkordb` supports the graph-store API in the open-source Mem0 1.x SDK.
+  Mem0 2.x removed external graph-store support, so this plugin is incompatible with Mem0 2.x.
+  For graph memory on FalkorDB without Mem0 1.x, use [Graphiti](/agentic-memory/graphiti).
+</Warning>
+
+Install the supported Mem0 version and the FalkorDB plugin:
 
 ```bash
-pip install mem0ai
+pip install "mem0ai>=1.0,<2"
 pip install mem0-falkordb
 ```
 
