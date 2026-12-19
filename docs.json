@@ -328,7 +328,6 @@
                     "root": "genai-tools/mcpserver/index"
                   },
                   "genai-tools/queryweaver",
-                  "genai-tools/code-graph",
                   "genai-tools/graphify"
                 ],
                 "root": "genai-tools/index"
@@ -816,19 +815,19 @@
     },
     {
       "source": "/code-graph",
-      "destination": "/genai-tools/code-graph"
+      "destination": "/auryn"
     },
     {
       "source": "/code-graph.html",
-      "destination": "/genai-tools/code-graph"
+      "destination": "/auryn"
     },
     {
       "source": "/codegraph",
-      "destination": "/genai-tools/code-graph"
+      "destination": "/auryn"
     },
     {
       "source": "/codegraph.html",
-      "destination": "/genai-tools/code-graph"
+      "destination": "/auryn"
     },
     {
       "source": "/commands/acl.html",
@@ -1139,8 +1138,12 @@
       "destination": "/genai-tools/ag2"
     },
     {
+      "source": "/genai-tools/code-graph",
+      "destination": "/auryn"
+    },
+    {
       "source": "/genai-tools/code-graph.html",
-      "destination": "/genai-tools/code-graph"
+      "destination": "/auryn"
     },
     {
       "source": "/genai-tools/graphrag-sdk.html",
