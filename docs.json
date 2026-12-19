@@ -329,7 +329,8 @@
                   },
                   "genai-tools/queryweaver",
                   "genai-tools/code-graph",
-                  "genai-tools/graphify"
+                  "genai-tools/graphify",
+                  "genai-tools/cocoindex"
                 ],
                 "root": "genai-tools/index"
               },
