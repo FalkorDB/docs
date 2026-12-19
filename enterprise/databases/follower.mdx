@@ -1,0 +1,538 @@
+---
+title: "Follow a FalkorDB primary in another Kubernetes cluster"
+sidebarTitle: "Follower"
+description: "Run a read-only warm standby that replicates a deployment in another Kubernetes cluster, fence and promote it, and demote a former primary without losing its writes."
+icon: "satellite-dish"
+---
+
+A follower is a deployment whose every node replicates a primary outside it,
+typically a deployment in another Kubernetes cluster or region. It is a warm
+standby: it holds a copy of the data and takes reads, but it never takes writes
+and never promotes a node of its own. You turn it on with `spec.replication` in
+the [deployment body](/enterprise/api-reference/deployments).
+
+<Note>
+  A follower is never promoted automatically. To take writes on its data,
+  fence it and [promote it](#promote-a-follower).
+</Note>
+
+## What a follower guarantees
+
+- Every node, the one KubeBlocks shows as primary included, is a read-only
+  replica of the source. Writes answer `READONLY`.
+- No node is ever promoted automatically: its replica priority stays `0`, and
+  the deployment's own sentinels stop monitoring it.
+- The deployment's own sentinels can't point the replicas anywhere else.
+  `replica-read-only` can't be changed in `config.server`, and
+  `replica-priority` can't be set there at all: a value set now would stay
+  after a promotion. `REPLICAOF` stays available, so you can still
+  [promote a node by hand](#promote-a-node-by-hand) in an emergency.
+- A switchover is refused with `409`, since there is no primary to hand over
+  from.
+
+`min-replicas-to-write` and `min-replicas-max-lag` can be set on a follower,
+and apply once it is promoted. See [Limit write loss](/enterprise/databases/write-loss),
+which also covers `WAIT` and why it can't require an acknowledgment from a
+replica in a specific region.
+
+A **fenced** deployment gives the same guarantees and follows nothing. Its
+nodes keep their data and take no writes until you tell them otherwise. Fence a
+deployment when its source is gone, or to stop a former primary taking writes
+after a region outage.
+
+## Requirements
+
+| Requirement | Why |
+| --- | --- |
+| FalkorDB addon `1.8.6` or later (`spec.componentDefinition`) | An older addon ignores `spec.replication` and would run the deployment as a primary. |
+| `networking.externalDomain` on the follower | Once roles swap, the other side follows this deployment by its external DNS names. See [External DNS](/enterprise/deployment/external-dns). |
+| `topology.mode` `standalone` or `replication` | A sharded deployment can't follow another. |
+| With TLS, a CA both sides share | A TLS deployment replicates over TLS and checks the source against its own CA, so the follower and its source need certificates signed by the same CA. Use the FalkorDB Enterprise issuer with the same [CA Secret](/enterprise/databases/tls#sign-with-your-own-ca) in both Kubernetes clusters, or your own Secret with a shared CA in the follower's namespace. cert-manager can't be used to create a follower, as its CA isn't known until the deployment exists. A follower with a CA generated for it alone, or issued by KubeBlocks, is refused. |
+| The source's address resolves and answers from the follower's namespace | Checked before the deployment is created or pointed at a new source. |
+
+Fencing a deployment needs neither the external domain nor a reachable source:
+a fenced deployment connects nowhere.
+
+With TLS, the source must use TLS too, and the source check connects over TLS.
+It verifies the source's certificate against the follower's CA before it sends
+the replication password: the CA Secret of the FalkorDB Enterprise issuer, your
+own Secret in the follower's namespace. A follower that already exists is
+checked against the CA its pods mount, KubeBlocks' copy in
+`<name>-falkordb-tls-certs`, whatever Secret it names. KubeBlocks only
+refreshes that copy when the certificate is rolled out, so while a new CA
+rolls out, a source only the new CA verifies is refused until the pods have
+it. Before the copy exists, the check uses the CA in `<name>-tls`, and then
+the Secret the follower names. Only a Secret that doesn't exist is passed
+over: one it can't read makes the request fail (503), and one with no usable
+`ca.crt` fails it with a 409, rather than fall back. A `<name>-tls` Secret left over
+from an earlier deployment of the same name isn't used on a create. Before the deployment exists, a
+cert-manager CA, or your own Secret in another namespace, isn't known yet, so
+creating such a follower is refused with `422`. Create it with the FalkorDB
+Enterprise issuer and the shared CA Secret instead. Hostnames aren't checked,
+as FalkorDB doesn't check them when it replicates.
+
+## Create a follower
+
+<Steps>
+  <Step title="Copy the source's replication password">
+    The follower authenticates to the source as the source's replication
+    account, `kbreplicator` by default. Its password is the source's default
+    account password. Copy it into a Secret in the follower's namespace:
+
+    ```bash
+    kubectl create secret generic source-replication --namespace team-a \
+      --from-literal=password='<the source deployment password>'
+    ```
+
+    Leave `passwordSecretRef` out only for a source without a password: the
+    check before create sends `PING` with no password then, so a source that
+    asks for one answers `422`. Name the Secret even when both deployments
+    share a password.
+
+    To have both deployments share their passwords, so clients keep theirs
+    after a [promotion](#promote-a-follower), create the follower with
+    `security.auth.passwordSecretRef` naming the same Secret, and give it the
+    same ACL users. See
+    [Share credentials across Kubernetes clusters](/enterprise/security#share-credentials-across-kubernetes-clusters).
+  </Step>
+  <Step title="Create the deployment with spec.replication">
+    Point `source.host` at the source's primary, by a DNS name the follower's
+    pods resolve, such as the source's external DNS record. An IP address is
+    refused, because the API can't tell whether it is the follower's own:
+
+    ```json
+    {
+      "schemaVersion": 1,
+      "metadata": { "name": "graph-standby", "namespace": "team-a" },
+      "spec": {
+        "topology": { "mode": "replication", "replicas": 2 },
+        "sentinels": {},
+        "nodes": { "storage": { "size": "50Gi" } },
+        "networking": { "externalDomain": "us.db.example.com" },
+        "replication": {
+          "mode": "follower",
+          "source": {
+            "host": "graph-prod-falkordb-0.graph-prod.eu.db.example.com",
+            "port": 6379,
+            "passwordSecretRef": { "name": "source-replication", "key": "password" }
+          }
+        }
+      }
+    }
+    ```
+
+    ```bash
+    falkordb-admin deployments create --file standby.json
+    ```
+  </Step>
+  <Step title="Check it replicates">
+    Open the deployment's **Pods** tab: a note says what the deployment
+    follows, and no pod offers **Switchover**. Every node reports role
+    `slave` in `INFO replication`, with `master_host` set to the source.
+  </Step>
+</Steps>
+
+Before it creates anything, the Admin Server runs a short Job in the
+deployment's namespace that sends `PING` to the source as the replication
+account. A source that doesn't answer, or refuses the credentials, answers
+`422` on `spec.replication.source` with the reason. A Job that can't run at
+all answers `503`.
+
+<Note>
+  `source.host` names one node. Point it at a name that follows the source's
+  primary, or re-point the follower after the source fails over. A follower
+  of a node that became a replica still replicates, through that replica.
+</Note>
+
+## Fence, re-point and follow again
+
+Changing `spec.replication` restarts the follower's nodes straight away, without
+waiting for the [maintenance window](/enterprise/operations/maintenance-windows): fencing
+during an outage can't wait.
+
+| Task | Admin CLI | Merge patch |
+| --- | --- | --- |
+| Fence | `falkordb-admin deployments fence graph-standby --namespace team-a` | `{ "spec": { "replication": { "mode": "fenced" } } }` |
+| Point at another source | `falkordb-admin deployments follow graph-standby --namespace team-a --host <name> --password-secret source-replication` | `{ "spec": { "replication": { "mode": "follower", "source": { "host": "<name>" } } } }` |
+| Follow the same source again | `falkordb-admin deployments follow graph-standby --namespace team-a` | `{ "spec": { "replication": { "mode": "follower" } } }` |
+
+In the Admin UI, a follower's **Pods** tab offers **Fence**; it asks you to
+confirm first. Re-pointing and following again are done with the CLI or the
+API.
+
+A fenced deployment keeps `source`, so following again needs no address. A new
+source is checked like a create.
+
+Fencing a deployment that runs as a primary first reads each node's
+replication state and records it on the deployment. The fence restarts every
+node on a new replication history, so this record is what a later
+[demotion](#demote-a-former-primary) uses to tell which node took the writes.
+A fence goes ahead even when the state can't be read, without a record. The
+record is removed once the deployment is no longer fenced.
+
+You can also fence a deployment that runs as a primary, for example a former
+primary that comes back after a region outage while its standby has taken
+over. Its nodes keep their data and stop taking writes.
+
+<Warning>
+  Following a source replaces the deployment's data with the source's, so a
+  deployment that runs as a primary can't start following straight away: fence
+  it first. Writes it took that the source never received are lost when it
+  follows. To keep them, [demote it](#demote-a-former-primary) instead: the
+  Admin Server snapshots its data to backup storage before it follows.
+</Warning>
+
+## Promote a follower
+
+Promoting gives a fenced deployment a primary of its own: one of its nodes
+takes writes, the others replicate from it, and `spec.replication` goes away.
+It is how a standby takes over when its source is lost for good.
+
+<Steps>
+  <Step title="Fence the deployment">
+    ```bash
+    falkordb-admin deployments fence <deployment> --namespace <namespace>
+    ```
+
+    Or select **Fence** in the deployment's **Pods** tab in the Admin UI.
+
+    Wait until its nodes have restarted and the deployment is running again. A
+    follower can't be promoted: its nodes would resync from the source.
+  </Step>
+  <Step title="Fence the source too, if it still runs">
+    In a planned move, or once a lost region comes back, fence the deployment
+    you followed as well. Its sentinels know this deployment's nodes as its
+    replicas, and would turn the node you promote back into one whenever
+    they can log in to it. Fencing the source makes them forget it: wait
+    until its nodes have restarted and it is running again. Each node asks
+    the sentinels as it starts, so check that none still monitors the source
+    (`SENTINEL MASTERS` lists nothing on each). Skip this when the source is
+    gone.
+  </Step>
+  <Step title="Promote it">
+    ```bash
+    falkordb-admin deployments promote <deployment> --namespace <namespace>
+    ```
+
+    Or `POST /api/clusters/{name}/ops/promote`, or **Promote** in the
+    deployment's **Pods** tab. It answers `202` with the operation's name, and
+    `409` for a deployment that isn't fenced or is being promoted already.
+  </Step>
+  <Step title="Wait for it to finish">
+    The operation runs on the node KubeBlocks shows as primary, node 0 unless
+    it is down:
+
+    1. Every node reports how much of the old source's data it received. If
+       another node received more, this one catches up from it first, for up
+       to five minutes, so no write any node holds is lost.
+    2. The node becomes a writable primary and the others replicate from it.
+       With sentinels, they monitor it and fail it over from then on.
+
+    Once the operation succeeds, the Admin Server removes `spec.replication`.
+    The nodes restart and follow the new primary. The operation shows in the
+    **Operations** tab, and the audit log records both steps.
+  </Step>
+</Steps>
+
+While a promotion runs, `spec.replication` can't change.
+
+A promotion fails while a node doesn't answer: that node may have received
+more of the old source's data than any node that does, and it would lose that
+part once it follows the new primary. Bring the node back and promote again.
+If you can't, and accept losing what only that node received, promote without
+it: add `--allow-unreachable-pods` to the CLI command, send
+`{"allowUnreachablePods": true}` in the API request's body, or tick **Promote
+even if a pod doesn't answer** in the dialog. The node follows the new primary
+when it restarts.
+
+A promotion that fails leaves the deployment fenced: the operation puts back
+what it changed, and `spec.replication` stays. Read the operation's log for
+why, and for anything it couldn't put back, before you promote it again. It
+fails rather than guess when a node answers with an error, or when a node
+promoted by hand is behind another.
+
+### Promote a node by hand
+
+For an emergency when the promote operation can't run, for example while the
+Admin Server is down. The deployment takes writes within seconds, but it stays
+fenced in its spec, so the API keeps treating it as fenced. Promote it with the
+operation afterwards: it accepts the node you promoted.
+
+<Steps>
+  <Step title="Fence the deployment">
+    ```bash
+    falkordb-admin deployments fence <deployment> --namespace <namespace>
+    ```
+
+    Wait until its nodes have restarted and the deployment is running again.
+    Don't skip this: a node of a follower that restarts later resyncs from the
+    source and drops every write it took after you promoted it. A fenced node
+    that restarts only stops taking writes and keeps its data.
+  </Step>
+  <Step title="Promote the node KubeBlocks shows as primary">
+    That is node 0, or the next node while node 0 is down. The deployment's
+    primary Service already sends writes to it. Find it:
+
+    ```bash
+    kubectl get pods -n <namespace> -l app.kubernetes.io/instance=<deployment>,kubeblocks.io/role=primary
+    ```
+
+    Then promote it, `<primary-pod>` being the name that printed:
+
+    ```bash
+    kubectl exec -n <namespace> <primary-pod> -c falkordb -- \
+      sh -c 'redis-cli --no-auth-warning -a "$REDIS_DEFAULT_PASSWORD" REPLICAOF NO ONE'
+    ```
+  </Step>
+  <Step title="Point every other node at it">
+    For each of the other nodes, `<other-pod>`:
+
+    ```bash
+    kubectl exec -n <namespace> <other-pod> -c falkordb -- \
+      sh -c 'redis-cli --no-auth-warning -a "$REDIS_DEFAULT_PASSWORD" REPLICAOF \
+        "$(echo "$REDIS_POD_FQDN_LIST" | tr , "\n" | grep "^<primary-pod>\.")" 6379'
+    ```
+  </Step>
+</Steps>
+
+Until you promote it with the operation:
+
+- Anything that restarts a node fences it again: a node that moves, a
+  restart, or a change applied in the maintenance window. If that node is the
+  one you promoted, the deployment stops taking writes until you promote one
+  again.
+- The node running as primary keeps the primary role and the primary Service,
+  even if a node with a lower number comes back.
+- The sentinels don't monitor the deployment, so nothing fails it over if
+  the node you promoted goes down.
+- The Admin UI and API still show the deployment as fenced.
+
+### Restore a copy
+
+Slower, but the copy is an ordinary deployment that the API fully manages.
+
+1. Fence the follower, so its data stops changing.
+2. [Back it up](/enterprise/operations/backups).
+3. [Restore the backup to a new deployment](/enterprise/operations/restore-new-database).
+   A restore doesn't copy `spec.replication`, so the new deployment starts as
+   a primary and takes writes.
+4. Point your clients at the new deployment.
+
+The new deployment holds what the follower had received when it was fenced.
+Writes the source took that never reached the follower aren't in it.
+
+## Demote a former primary
+
+Demoting makes a deployment that took writes as a primary follow a new
+primary without losing those writes. It is for the deployment that comes back
+after a region outage while its standby was promoted: both took writes, and
+the old one has to give way.
+
+The Admin Server takes three steps, each only once the one before finished:
+
+1. It fences the deployment. The nodes restart now, without waiting for the
+   maintenance window, keep their data and take no writes.
+2. Once every node runs fenced and answers, it snapshots the node furthest
+   ahead to backup storage with a `datafile` backup. A copy of the
+   deployment's backup policy pins the backup to that node, so the snapshot
+   holds every write any node took.
+3. Once the snapshot completed, it makes the deployment follow the new
+   primary. The full sync replaces the deployment's data.
+
+The snapshot is labeled so you can find it in the deployment's backups:
+
+| Label | Value |
+| --- | --- |
+| `falkordb.cloud/diverged` | `true` |
+| `falkordb.cloud/repl-id` | The replication ID the snapshotted node was on |
+| `falkordb.cloud/repl-offset` | Its replication offset |
+| `falkordb.cloud/diverged-pod` | The node snapshotted |
+
+It is kept 30 days unless you set another retention.
+
+### Requirements
+
+Following the new primary needs what any follower needs: see
+[Requirements](#requirements). In addition:
+
+- A ready [backup repository](/enterprise/operations/backups): the one the
+  deployment's backup policy writes to, the default one unless the policy
+  names another. And a backup policy with the `datafile` method, which every
+  deployment gets.
+- Persistent storage for the nodes (`spec.nodes.storage`). Fencing restarts
+  every node, which loses data on ephemeral storage before the snapshot
+  could hold it.
+- No FalkorDB version change about to start: one whose backup has started,
+  or that is being submitted, is refused with `409`; wait for it, or cancel
+  it. One still waiting for its turn waits for the demotion instead.
+- No switchover running, every node running and answering, and exactly one
+  of them as primary. A node that is missing or doesn't answer, or a second
+  primary (a split brain), may hold writes the others lack; resolve it first.
+  A node that answers without its replication ID or offset counts as one
+  that doesn't answer.
+  So may a replica on a replication history the primary doesn't hold (one
+  not yet synced with it, or past where the primary was promoted from): it
+  is refused with `503` (`409` when fenced already), until it syncs.
+  When the switchover OpsRequests can't be listed (their CRD unavailable, for
+  example), it is refused with `503`; once fenced, the demotion waits, then
+  fails at its deadline, still fenced.
+- For a deployment already fenced, the same, as its fence recorded it:
+  each node's state read just before the fence (see
+  [Fence, re-point and follow again](#fence-re-point-and-follow-again)). The
+  demotion snapshots the node that was primary then. A deployment fenced
+  without a record (by an earlier Admin Server, or when the state couldn't
+  be read), or whose record shows a node missing, silent or a second
+  primary, is refused with `409`: snapshot each node yourself, then
+  [follow](#fence-re-point-and-follow-again).
+- The deployment runs as a primary or is fenced, isn't sharded, and is
+  running.
+- A valid license. Without one, the Admin Server is read-only and refuses to
+  demote.
+
+The Admin Server checks all of this, and that the new primary answers, before
+it changes anything.
+
+### Demote
+
+<Steps>
+  <Step title="Use the new primary's replication state">
+    The divergence report needs how far the new primary got along this
+    deployment's history. Read it on the new primary's Admin Server **before
+    you fence it** during the failover, while its nodes still replicate this
+    deployment:
+
+    ```bash
+    falkordb-admin operations replication graph-us --namespace team-a --output json > us.json
+    ```
+
+    Fencing restarts every node, and a restarted node starts a new
+    replication history, so a state read after the fence or the promotion
+    usually shares no replication ID with this deployment, and the report
+    says `unknown`. Read it anyway if that's all you have: a node that kept
+    its history still matches.
+
+    This step is optional. Without it, the demotion still snapshots and follows,
+    and the report says how far the snapshot got so you can compare by hand.
+  </Step>
+  <Step title="Copy the new primary's replication password">
+    The deployment authenticates to the new primary as its replication
+    account. Copy the new primary's default account password into a Secret in
+    this deployment's namespace, as for [a follower](#create-a-follower).
+  </Step>
+  <Step title="Demote the deployment">
+    ```bash
+    falkordb-admin deployments demote graph-eu --namespace team-a \
+      --host graph-us-falkordb-0.graph-us.us.db.example.com \
+      --password-secret us-replication --new-primary-state us.json
+    ```
+
+    Or `POST /api/clusters/{name}/ops/demote` with the new primary as
+    `source` and, optionally, its replication state as `newPrimary`:
+
+    ```json
+    {
+      "source": {
+        "host": "graph-us-falkordb-0.graph-us.us.db.example.com",
+        "passwordSecretRef": { "name": "us-replication", "key": "password" }
+      },
+      "retentionPeriod": "30d",
+      "newPrimary": { "replId": "<master_replid read before the fence>", "offset": 1480119 }
+    }
+    ```
+
+    Or select **Demote** in the deployment's **Pods** tab in the Admin UI.
+    A fenced deployment that names a source already can leave `source` out
+    to follow that one.
+
+    It answers `202`, or `409` for a follower, a sharded deployment, one
+    being promoted, demoted or switched over, one without a ready backup
+    repository, or a fenced one without a usable record from its fence. It
+    answers `422`, changing nothing, when the deployment couldn't follow the
+    new primary or the new primary doesn't answer. With TLS, that includes a
+    new primary whose certificate isn't signed by the CA in the deployment's
+    `<name>-tls` Secret: the check verifies it before anything is fenced. It
+    answers `503`, changing nothing, when a
+    deployment running as a primary can't have its replication state read
+    from every node first: that read tells which node took the writes the
+    snapshot must hold.
+  </Step>
+  <Step title="Follow it">
+    ```bash
+    falkordb-admin deployments demotion graph-eu --namespace team-a
+    ```
+
+    Or `GET /api/clusters/{name}/demotion`, or the **Demotion** card in the
+    **Pods** tab. It shows the step it is on (`Fencing`, `BackingUp`,
+    `Following`), then `Succeeded` or `Failed`, the snapshot and the
+    divergence report. The audit log records the request and the outcome as
+    `cluster.ops.demote`.
+  </Step>
+</Steps>
+
+While a demotion runs, `spec.replication` can only be set to fenced, and
+only before it is fenced; then only the demotion changes it, when it makes
+the deployment follow the new primary. The
+deployment can't be promoted or switched over. Until the snapshot is taken,
+`spec.topology` can't change either: scaling in could remove the node that
+held the writes. Nor can `spec.version`, through the deployment API or the
+legacy upgrade: its rolling restart could interrupt the fence or the
+snapshot. An edit of the deployment's YAML that changes its spec is refused
+with `409` until then, and one that changes its replication until the
+demotion succeeds. A version change queued before the demotion, backup included,
+waits on the maintenance queue until the deployment follows; running it now
+by hand answers `409` and leaves it queued.
+
+A demotion that fails leaves the deployment fenced with its data: when a
+node doesn't restart fenced within 30 minutes, when the node that was
+primary before the fence is gone, when a switchover ran after its state
+was read and before it follows, when a node took writes on a replication
+history no node was on before the fence (Sentinel promoted it while the
+deployment was being fenced), when the snapshot fails, is stuck on a
+pod that can't be scheduled, or doesn't complete within 6 hours, or when the
+deployment can't follow the new primary. The record says why. A
+snapshot that completed stays in backup storage. Fix the cause and demote
+again, or [follow](#fence-re-point-and-follow-again) once the snapshot is
+safe.
+
+### Divergence report
+
+The report compares the two deployments' replication histories. A node keeps
+the replication ID it is on, and the ID it was on before it was last
+promoted, with `second_repl_offset`, where that one ends. Read before the
+fence, the new primary's nodes are on the old primary's history, and their
+offset is the last one both share. A node promoted without a restart keeps
+the old history as its previous ID instead, and its `second_repl_offset`
+minus one is that offset. Everything the demoted deployment holds past it,
+measured from the Admin Server's read just before it fenced the
+deployment, it alone received.
+
+A primary can take writes between that read and the fence. They are in the
+snapshot either way. When the node the snapshot was taken on is still on
+the primary's history, or its offset carried on through the fence's
+restart, they are counted. When the fence restarted it on a fresh history, they can't be
+measured: the report then sets `atLeast` to `true`, gives a count that is a
+lower bound, and doesn't report `none`.
+
+| Status | Meaning |
+| --- | --- |
+| `diverged` | `divergedBytes` of replication stream exist only in the snapshot; at least that many when `atLeast` is `true`. |
+| `none` | The new primary holds everything the deployment did. |
+| `unknown` | The new primary's state wasn't given, or the two share no replication ID (as after the fence's restart), or none had diverged by the read before the fence and writes after it couldn't be measured (`atLeast`). |
+
+The bytes are replication stream, not keys or graph entities: they tell you
+whether anything diverged and roughly how much, not which writes.
+
+### Recover diverged writes
+
+[Restore the snapshot to a new deployment](/enterprise/operations/restore-new-database).
+It holds what the demoted deployment held when it was fenced, the writes the
+new primary never received included. Compare it with the new primary, and
+replay the writes you need there.
+
+## Limits
+
+- `spec.replication` can't be removed by an update: a deployment stops
+  following by being fenced and [promoted](#promote-a-follower).
+- Sharded deployments can't follow another.
+- With TLS, both sides need certificates signed by the same CA; a CA generated
+  for one deployment can't be shared.

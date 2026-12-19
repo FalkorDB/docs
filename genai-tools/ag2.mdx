@@ -1,0 +1,385 @@
+---
+title: "AG2 (AutoGen) Integration: Multi-Agent Systems with GraphRAG"
+sidebarTitle: "AG2"
+description: "Build multi-agent AI systems with AG2 (formerly AutoGen) and FalkorDB GraphRAG. Orchestrate collaborative agents with structured knowledge graphs for intelligent applications."
+---
+
+[AG2](https://ag2.ai/) (formerly AutoGen) is an open-source agentic AI operating system (AgentOS) for building, orchestrating, and deploying multi-agent AI systems. Developed from OpenAI and Microsoft Research's AutoGen, AG2 provides a modular framework for creating sophisticated AI agents that can collaborate, use tools, and integrate with knowledge graphs.
+
+The integration of AG2 with FalkorDB brings powerful GraphRAG capabilities to multi-agent systems, enabling agents to leverage structured knowledge graphs for more accurate, explainable, and contextually-aware responses.
+
+## Installation
+
+Install AG2 with FalkorDB GraphRAG support. This needs Python 3.10 through 3.13, because the `graphrag-sdk==0.8.2` it pins does not install on Python 3.14:
+
+```bash
+pip install "ag2[openai,graph-rag-falkor-db]==0.13.4"
+```
+
+<Warning>
+  AG2's `FalkorGraphQueryEngine` is written against the legacy GraphRAG-SDK API (`graphrag-sdk` 0.8.x: `KnowledgeGraph`, `graphrag_sdk.model_config`), which GraphRAG-SDK 1.x no longer has. AG2 0.13.4 is the last release whose `graph-rag-falkor-db` extra pins a compatible `graphrag-sdk==0.8.2`; AG2 0.14.0 pins `graphrag-sdk==1.3.0`, which its engine cannot import, and AG2 1.0 and later no longer ship the extra. Do not install the current `graphrag-sdk` alongside it. To build GraphRAG on the current SDK, see [GraphRAG-SDK](/genai-tools/graphrag-sdk); to give your own agent graph tools, see its [Agentic Retrieval](/graphrag/agentic-retrieval) guide.
+</Warning>
+
+## Quick Start
+
+### 1. Set Up FalkorDB
+
+Start FalkorDB using Docker:
+
+```bash
+docker run -p 6379:6379 -p 3000:3000 -it --rm falkordb/falkordb:latest
+```
+
+Or use [FalkorDB Cloud](https://app.falkordb.cloud) for a managed instance.
+
+### 2. Configure Environment
+
+Set up your API credentials:
+
+```bash
+export FALKORDB_HOST="localhost"
+export FALKORDB_PORT=6379
+export OPENAI_API_KEY="your-openai-api-key"
+```
+
+### 3. Create a GraphRAG Agent
+
+```python
+from autogen import ConversableAgent
+from autogen.agentchat.contrib.graph_rag.document import Document, DocumentType
+from autogen.agentchat.contrib.graph_rag.falkor_graph_query_engine import (
+    FalkorGraphQueryEngine,
+)
+from autogen.agentchat.contrib.graph_rag.falkor_graph_rag_capability import (
+    FalkorGraphRagCapability,
+)
+
+# Specify input document to create knowledge graph
+input_documents = [
+    Document(doctype=DocumentType.TEXT, path_or_url="company_data.txt")
+]
+
+# Connect to FalkorDB and initialize knowledge graph
+# (the engine calls OpenAI's gpt-4o with OPENAI_API_KEY unless you pass model=)
+query_engine = FalkorGraphQueryEngine(
+    name="company_knowledge",
+    host="localhost",
+    port=6379,
+)
+
+# Ingest documents into the knowledge graph. init_db() builds a new graph only:
+# on later runs, call query_engine.connect_db() instead to reopen it.
+query_engine.init_db(input_doc=input_documents)
+
+# A GraphRAG agent answers from the graph, so it takes no LLM configuration:
+# add_to_agent() rejects an agent whose llm_config is set.
+agent = ConversableAgent(
+    name="knowledge_agent",
+    human_input_mode="NEVER",
+    llm_config=False,
+)
+
+# Add the GraphRAG capability to the agent
+FalkorGraphRagCapability(query_engine).add_to_agent(agent)
+
+# Query the knowledge graph
+response = agent.generate_reply(
+    messages=[{"role": "user", "content": "Who is the CEO of the company?"}]
+)
+print(response)
+```
+
+## Advanced Usage
+
+### Multi-Agent Collaboration
+
+Build a multi-agent system where one agent answers from the knowledge graph and the others reason over its answers with their own LLMs:
+
+```python
+import os
+from autogen import ConversableAgent, GroupChat, GroupChatManager
+
+llm_config = {"config_list": [{"model": "gpt-4o", "api_key": os.getenv("OPENAI_API_KEY")}]}
+
+# The researcher answers from the knowledge graph, so it has no LLM configuration
+researcher = ConversableAgent(
+    name="researcher",
+    description="Answers questions from the company knowledge graph.",
+    human_input_mode="NEVER",
+    llm_config=False,
+)
+FalkorGraphRagCapability(query_engine).add_to_agent(researcher)
+
+planner = ConversableAgent(
+    name="planner",
+    system_message="You are a strategic planner. Ask the researcher for facts, then create actionable plans.",
+    llm_config=llm_config,
+)
+
+critic = ConversableAgent(
+    name="critic",
+    system_message="You are a critical reviewer. Evaluate plans and provide constructive feedback.",
+    llm_config=llm_config,
+)
+
+# Create group chat
+groupchat = GroupChat(
+    agents=[researcher, planner, critic],
+    messages=[],
+    max_round=10,
+)
+
+manager = GroupChatManager(groupchat=groupchat, llm_config=llm_config)
+
+# Start the conversation
+planner.initiate_chat(
+    manager,
+    message="Analyze our company's market position and suggest growth strategies.",
+)
+```
+
+### Building Knowledge Graphs from Multiple Sources
+
+```python
+from autogen.agentchat.contrib.graph_rag.document import Document, DocumentType
+
+# Create documents from various sources
+documents = [
+    Document(doctype=DocumentType.TEXT, path_or_url="product_catalog.txt"),
+    Document(doctype=DocumentType.TEXT, path_or_url="customer_reviews.txt"),
+    Document(doctype=DocumentType.TEXT, path_or_url="market_research.txt"),
+]
+
+# Initialize query engine with multiple documents
+query_engine = FalkorGraphQueryEngine(
+    name="business_intelligence",
+    host="localhost",
+    port=6379,
+)
+
+query_engine.init_db(input_doc=documents)
+```
+
+### Custom Query Engine Configuration
+
+```python
+import os
+from autogen.agentchat.contrib.graph_rag.falkor_graph_query_engine import (
+    FalkorGraphQueryEngine,
+)
+
+# Configure query engine with custom settings
+query_engine = FalkorGraphQueryEngine(
+    name="company_knowledge",
+    host=os.getenv("FALKORDB_HOST", "localhost"),
+    port=int(os.getenv("FALKORDB_PORT", 6379)),
+    username=os.getenv("FALKORDB_USERNAME"),
+    password=os.getenv("FALKORDB_PASSWORD"),
+)
+
+# Reopen the graph the quick start built (loads its stored ontology)
+query_engine.connect_db()
+
+# query() takes a natural-language question; the SDK generates the Cypher
+result = query_engine.query("Which technology companies were founded most recently, and who works at them?")
+print(result.answer)
+```
+
+### Conversational Context Management
+
+```python
+# The query engine keeps one chat session, so follow-up questions keep their context
+agent = ConversableAgent(
+    name="contextual_agent",
+    human_input_mode="NEVER",
+    llm_config=False,
+)
+
+FalkorGraphRagCapability(query_engine).add_to_agent(agent)
+
+# First question
+response1 = agent.generate_reply(
+    messages=[{"role": "user", "content": "Tell me about TechCorp."}]
+)
+
+# Follow-up question (agent remembers context)
+response2 = agent.generate_reply(
+    messages=[{"role": "user", "content": "Who founded that company?"}]
+)
+
+# Another follow-up
+response3 = agent.generate_reply(
+    messages=[{"role": "user", "content": "What products do they make?"}]
+)
+```
+
+### Human-in-the-Loop Workflows
+
+```python
+# Create agent with human input for critical decisions
+human_agent = ConversableAgent(
+    name="human_supervisor",
+    human_input_mode="ALWAYS",
+    llm_config=False,
+)
+
+# The GraphRAG agent's system message is added to every graph question it asks
+ai_agent = ConversableAgent(
+    name="ai_assistant",
+    system_message="You help humans make data-driven decisions using the knowledge graph.",
+    llm_config=False,
+)
+
+FalkorGraphRagCapability(query_engine).add_to_agent(ai_agent)
+
+# AI agent proposes, human approves
+ai_agent.initiate_chat(
+    human_agent,
+    message="Based on the knowledge graph, I recommend expanding into the European market. What do you think?",
+)
+```
+
+### Integrating External Tools
+
+A GraphRAG agent has no LLM to call tools with, and the capability replaces its other reply functions. Register tools on an LLM agent instead, and put it in a group chat with the GraphRAG agent:
+
+```python
+import os
+from autogen import ConversableAgent, GroupChat, GroupChatManager, register_function
+
+llm_config = {"config_list": [{"model": "gpt-4o", "api_key": os.getenv("OPENAI_API_KEY")}]}
+
+# Answers from the knowledge graph (no LLM configuration)
+graph_agent = ConversableAgent(
+    name="graph_agent",
+    description="Answers questions from the company knowledge graph.",
+    human_input_mode="NEVER",
+    llm_config=False,
+)
+FalkorGraphRagCapability(query_engine).add_to_agent(graph_agent)
+
+# Calls the tools with its LLM
+assistant = ConversableAgent(
+    name="assistant",
+    description="Uses the sentiment and market-data tools.",
+    llm_config=llm_config,
+)
+
+# Define custom tools for agents
+def analyze_sentiment(text: str) -> str:
+    """Analyze sentiment of text"""
+    # Your sentiment analysis logic
+    return "positive"
+
+def fetch_market_data(company: str) -> dict:
+    """Fetch real-time market data"""
+    # Your data fetching logic
+    return {"price": 150.25, "volume": 1000000}
+
+# Register tools with agents
+register_function(
+    analyze_sentiment,
+    caller=assistant,
+    executor=assistant,
+    description="Analyze sentiment of text",
+)
+
+register_function(
+    fetch_market_data,
+    caller=assistant,
+    executor=assistant,
+    description="Fetch market data for a company",
+)
+
+# The assistant uses the tools; the GraphRAG agent answers from the graph
+groupchat = GroupChat(agents=[graph_agent, assistant], messages=[], max_round=6)
+manager = GroupChatManager(groupchat=groupchat, llm_config=llm_config)
+
+assistant.initiate_chat(
+    manager,
+    message="What does the knowledge graph say about TechCorp, and how is its stock doing?",
+)
+```
+
+## Use Cases
+
+- **Multi-Agent Research Systems**: Teams of agents collaborating to research complex topics using knowledge graphs
+- **Customer Support Automation**: Intelligent agents answering queries with contextual knowledge from company databases
+- **Business Intelligence**: Agents analyzing business data and providing strategic insights
+- **Content Generation**: Creating factually accurate content grounded in knowledge graphs
+- **Decision Support Systems**: Multi-agent systems helping humans make informed decisions
+- **Knowledge Management**: Automated extraction and organization of information from documents
+- **Trip Planning**: Collaborative agents using graph data for personalized travel recommendations
+
+## Key Features
+
+### GraphRAG Advantages
+
+- **Structured Knowledge**: Query relationships and entities in a graph database
+- **Reduced Hallucinations**: Ground agent responses in factual graph data
+- **Explainable AI**: Trace reasoning paths through graph queries
+- **Real-Time Updates**: Knowledge graphs can be updated dynamically
+- **Multi-Tenancy**: Isolate knowledge graphs for different projects or users
+- **High Performance**: FalkorDB's speed enables real-time agent interactions
+
+### AG2 Core Capabilities
+
+- **Multi-Agent Orchestration**: Coordinate multiple AI agents with different roles
+- **LLM Agnostic**: Works with OpenAI, Google, Anthropic, Azure, and more
+- **Tool Integration**: Agents can use external APIs, databases, and functions
+- **Human-in-the-Loop**: Seamlessly integrate human oversight and feedback
+- **State Management**: Maintain conversation context and agent state
+- **Flexible Workflows**: Define custom agent behaviors and interaction patterns
+
+## Best Practices
+
+1. **Schema Design**: Structure your knowledge graph with clear entities and relationships
+2. **Document Quality**: Provide high-quality, well-structured input documents for better graph extraction
+3. **Agent Roles**: Define clear, specific roles for each agent in multi-agent systems
+4. **Error Handling**: Implement fallback mechanisms for failed queries or agent responses
+5. **Context Management**: Balance context window size with response quality
+6. **Query Optimization**: Use specific, targeted queries for better performance
+7. **Incremental Updates**: Update knowledge graphs incrementally as new data arrives
+8. **Security**: Implement proper authentication and authorization for graph access
+9. **Monitoring**: Track agent performance and query patterns for optimization
+10. **Testing**: Validate agent behavior with diverse query scenarios
+
+## Performance Considerations
+
+- **Batch Processing**: Process multiple documents in batches for efficient graph building
+- **Caching**: Cache frequently accessed graph patterns and results
+- **Connection Pooling**: Reuse FalkorDB connections across agents
+- **Parallel Queries**: Execute independent queries in parallel when possible
+- **Graph Optimization**: Regularly optimize graph structure for query performance
+
+## Resources
+
+- 🔗 [AG2 Documentation](https://docs.ag2.ai/)
+- 🔗 [AG2 API Reference](https://docs.ag2.ai/latest/docs/reference/)
+- 🔗 [AG2 GitHub Repository](https://github.com/ag2ai/ag2)
+- 📓 [AG2 GitHub Examples](https://github.com/ag2ai/ag2/tree/main/notebook)
+- 📓 [AG2 GraphRAG with FalkorDB Notebook](https://docs.ag2.ai/latest/docs/use-cases/notebooks/notebooks/agentchat_graph_rag_falkordb/)
+- 🔗 [FalkorDB GraphRAG-SDK](/genai-tools/graphrag-sdk)
+- 📝 [Blog: FalkorDB-AG2.ai Integration for Multi-Agent Systems](https://www.falkordb.com/news-updates/ag2-integration-multi-agent-systems/)
+- 📝 [Blog: Structured Knowledge with FalkorDB Graph RAG](https://docs.ag2.ai/latest/docs/blog/2024/12/06/FalkorDB-Structured/)
+- 📝 [Blog: Knowledgeable Agents with FalkorDB Graph RAG](https://dev.to/ag2ai/knowledgeable-agents-with-falkordb-graph-rag-9d)
+
+## Frequently Asked Questions
+
+<AccordionGroup>
+  <Accordion title="What is AG2 and how does it integrate with FalkorDB?">
+    AG2 (formerly AutoGen) is an open-source multi-agent AI framework developed from OpenAI and Microsoft Research. It integrates with FalkorDB through the GraphRAG-SDK, enabling agents to query structured knowledge graphs for more accurate, explainable, and context-aware responses.
+  </Accordion>
+  <Accordion title="How do I install AG2 with FalkorDB support?">
+    Install with pip: `pip install "ag2[openai,graph-rag-falkor-db]==0.13.4"`. This installs AG2 with OpenAI and FalkorDB GraphRAG capabilities. AG2's FalkorDB engine uses the legacy `graphrag-sdk` 0.8.x API, and 0.13.4 is the last AG2 release that pins it (AG2 1.0 removed the integration); the current `graphrag-sdk` 1.x does not work with it.
+  </Accordion>
+  <Accordion title="What is FalkorGraphRagCapability?">
+    `FalkorGraphRagCapability` is the AG2 capability that makes a `ConversableAgent` answer from a FalkorDB knowledge graph. Create it with a query engine and call `add_to_agent(agent)`; the agent must have no LLM configuration (`llm_config=False`), and every reply it gives is a query to the graph.
+  </Accordion>
+  <Accordion title="Can multiple agents share the same knowledge graph?">
+    Yes. Give the capability to one or more agents, each with `llm_config=False`, and they all answer from the same FalkorDB knowledge graph. Put them in a group chat with LLM agents (such as a planner or writer) that reason over their answers.
+  </Accordion>
+  <Accordion title="Does AG2 support human-in-the-loop workflows with FalkorDB?">
+    Yes. Set `human_input_mode='ALWAYS'` on a supervisor agent to require human approval for critical decisions while AI agents use GraphRAG for data-driven recommendations. This enables safe, supervised multi-agent systems.
+  </Accordion>
+</AccordionGroup>

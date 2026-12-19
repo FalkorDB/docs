@@ -1,0 +1,106 @@
+---
+title: "Haystack Integration: Graph Retrieval with FalkorDB"
+sidebarTitle: "Haystack"
+description: "Store Haystack documents and their relationships in FalkorDB, then retrieve them in a Python pipeline using Cypher, vector search, or natural language."
+---
+
+[Haystack](https://haystack.deepset.ai/) is a Python framework for building search and retrieval-augmented generation (RAG) pipelines. The `falkordb-haystack` integration stores Haystack documents as nodes in a named FalkorDB graph. You can connect documents with explicit relationships, retrieve them with Cypher, or search for similar documents using embeddings.
+
+## Installation
+
+Use Python 3.11 or later. Install the integration version used in this quickstart:
+
+```bash
+python -m pip install falkordb-haystack==2.2.0
+```
+
+If you don't already have a FalkorDB instance, start one locally with Docker. This command exposes the database only on your machine:
+
+```bash
+docker run --rm -p 127.0.0.1:6379:6379 falkordb/falkordb:latest
+```
+
+## Quickstart: Follow a document citation
+
+Suppose your restore guide cites a backup guide. Index both guides and build a Haystack pipeline that follows the `CITES` relationship from the restore guide to the backup guide. This example needs neither embeddings nor an LLM API key.
+
+Save the following as `haystack_citations.py` and run `python haystack_citations.py` in another terminal. Each run writes the same two document IDs to the example graph, `haystack_citations`.
+
+```python
+from haystack import Document, Pipeline
+from haystack.document_stores.types import DuplicatePolicy
+from haystack_integrations.components.retrievers.falkordb import (
+    FalkorDBCypherRetriever,
+)
+from haystack_integrations.document_stores.falkordb import FalkorDBDocumentStore
+
+store = FalkorDBDocumentStore(
+    host="localhost",
+    port=6379,
+    graph_name="haystack_citations",
+    relationships_metadata_field="citations",
+)
+
+store.write_documents(
+    [
+        Document(
+            id="restore-guide",
+            content="Restore the database from a verified backup.",
+            meta={"citations": [{"target_id": "backup-guide", "type": "CITES"}]},
+        ),
+        Document(
+            id="backup-guide",
+            content="Back up the database before upgrading.",
+        ),
+    ],
+    policy=DuplicatePolicy.OVERWRITE,
+)
+
+pipeline = Pipeline()
+pipeline.add_component(
+    "retriever",
+    FalkorDBCypherRetriever(
+        document_store=store,
+        custom_cypher_query=(
+            "MATCH (:Document {id: $source_id})-[:CITES]->(guide:Document) "
+            "RETURN guide"
+        ),
+    ),
+)
+
+result = pipeline.run({"retriever": {"parameters": {"source_id": "restore-guide"}}})
+for document in result["retriever"]["documents"]:
+    print(document.content)
+```
+
+Expected output:
+
+```text
+Back up the database before upgrading.
+```
+
+`relationships_metadata_field` tells the store which `Document.meta` field describes outgoing relationships. The target must already exist or be included in the same write, as in this example. The store uses that metadata to create edges; it does not return the `citations` field as document metadata. The retriever returns the `guide` node as a Haystack `Document`, not just its `content` property.
+
+<Warning>
+  `FalkorDBCypherRetriever` does not enforce read-only execution. Keep the Cypher text under your application's control and pass user-supplied values through `parameters`, rather than interpolating them into the query.
+</Warning>
+
+## Choose a retriever
+
+All three retrievers work with `FalkorDBDocumentStore` and return Haystack documents:
+
+| Retriever | Use it when |
+| --- | --- |
+| `FalkorDBCypherRetriever` | You know the graph pattern to match, such as a citation or a multi-hop relationship. |
+| `FalkorDBEmbeddingRetriever` | You want to find semantically similar documents using FalkorDB's [vector index](/cypher/indexing/vector-index). Set `embedding_dim` on `FalkorDBDocumentStore` to the vector size used for both stored documents and queries. |
+| `FalkorDBTextToCypherRetriever` | You want natural-language retrieval. Configure a Haystack chat generator for structured output using the retriever's `RESPONSE_SCHEMA`. FalkorDB executes the generated Cypher as read-only. |
+
+Set `embedding_dim` before the store initializes the graph. Changing it later does not resize an existing vector index. To switch dimensions without deleting data, use a new `graph_name` and index the documents with new embeddings. Setting `recreate_graph=True` deletes the existing graph and its data.
+
+For generated Cypher, the question and a sampled graph schema are sent to the chat generator, including to its provider if you use a hosted model. Scope database access to data the application may reveal, and set `timeout` in milliseconds to bound query runtime. `top_k` limits returned documents, not query cost.
+
+## Resources
+
+- [Haystack pipeline documentation](https://docs.haystack.deepset.ai/docs/pipelines)
+- [FalkorDB integration source](https://github.com/deepset-ai/haystack-core-integrations/tree/main/integrations/falkordb)
+- [`falkordb-haystack` package on PyPI](https://pypi.org/project/falkordb-haystack/)
