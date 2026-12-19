@@ -71,9 +71,6 @@ async def main():
     group_id = "quickstart"
 
     try:
-        # Build indices once during setup.
-        await graphiti.build_indices_and_constraints()
-
         episode_body = (
             "Alice met Bob at an AI conference. They discussed graph databases "
             "and decided to collaborate on a project using FalkorDB."
@@ -105,11 +102,10 @@ asyncio.run(main())
 
 ### Understanding the Code
 
-1. **Initialize Graphiti**: Create a `FalkorDriver` and pass it to `Graphiti`
-2. **Build Indices**: Create necessary graph indices and constraints (one-time setup)
-3. **Add Episodes**: Store text or structured data with temporal context and a required `group_id`
-4. **Search**: Query one or more groups with `group_ids`; `search()` returns a `SearchResults` object
-5. **Close**: Clean up connections when done
+1. **Initialize Graphiti**: Create a `FalkorDriver` inside the async function and pass it to `Graphiti`. The driver schedules index creation automatically when started in a running event loop.
+2. **Add Episodes**: Store text or structured data with temporal context and a required `group_id`
+3. **Search**: Query one or more groups with `group_ids`; `search()` returns a `SearchResults` object
+4. **Close**: Clean up connections when done
 
 ## Advanced Features
 
@@ -213,8 +209,7 @@ Graphiti 1.0 requires Python 3.11 or later and makes group IDs mandatory for gra
 1. **Batch Episodes**: Use bulk or concurrent ingestion for large imports
 2. **Set Reference Times**: Always provide reference times for temporal tracking
 3. **Use Descriptive Names**: Give episodes meaningful names for easier retrieval
-4. **Index Strategy**: Build indices during setup, not on every run
-5. **Connection Pooling**: Reuse Graphiti instances when possible instead of creating new connections
+4. **Connection Pooling**: Reuse Graphiti instances when possible instead of creating new connections
 
 ## Troubleshooting
 
@@ -260,7 +255,7 @@ If you can't connect to FalkorDB:
   <Accordion title="How does multi-tenancy work in Graphiti with FalkorDB?">
     Use a distinct `group_id` for each user or agent. FalkorDB stores each group in its own graph; the `_` group maps to `default_db`.
   </Accordion>
-  <Accordion title="Do I need to call build_indices_and_constraints every time I run my application?">
-    No. Call `await graphiti.build_indices_and_constraints()` **once during initial setup** to create necessary graph indices and constraints. Subsequent runs of your application can skip this step.
+  <Accordion title="Do I need to build indices in the quickstart?">
+    No. `FalkorDriver` schedules index creation when constructed inside a running event loop, as shown in the quickstart. Calling `build_indices_and_constraints()` separately during that initialization can start a second build.
   </Accordion>
 </AccordionGroup>
