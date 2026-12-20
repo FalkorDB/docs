@@ -222,33 +222,12 @@ via `from_existing_index` and `from_existing_graph`.
 
 #### Graph RAG Pattern
 
-This example uses `RetrievalQA` from the `langchain` package (`pip install langchain`):
-
-```python
-from langchain.chains import RetrievalQA
-from langchain_falkordb import FalkorDBVector
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-
-# Connect to a vector index that already contains data
-vector_store = FalkorDBVector.from_existing_index(
-    embedding=OpenAIEmbeddings(),
-    host="localhost",
-    port=6379,
-    database="rag_database",
-    node_label="Chunk",
-)
-
-# Create retrieval QA chain
-qa_chain = RetrievalQA.from_chain_type(
-    llm=ChatOpenAI(model="gpt-4o-mini"),
-    chain_type="stuff",
-    retriever=vector_store.as_retriever(search_kwargs={"k": 5}),
-)
-
-# Query with retrieval
-response = qa_chain.invoke({"query": "What are the key features of our product?"})
-print(response["result"])
-```
+Use `vector_store.as_retriever()` to turn a FalkorDB vector store into a
+retriever. The [LangGraph RAG example](/genai-tools/langgraph#retrieval-augmented-generation-with-falkordb)
+shows how to call the retriever directly and pass the returned documents to a
+model. To connect to an existing FalkorDB vector index, use
+`FalkorDBVector.from_existing_index()` with the same embedding model used to
+build the index.
 
 ---
 
