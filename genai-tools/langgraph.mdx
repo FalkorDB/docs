@@ -125,6 +125,68 @@ result = app.invoke({
 print(result["answer"])
 ```
 
+## Retrieval-Augmented Generation with FalkorDB
+
+Run FalkorDB on `localhost:6379` and set `OPENAI_API_KEY` in your environment.
+Run this example on its own. It seeds a FalkorDB vector index with two sample
+documents, retrieves the closest match, and passes its text to the answer node.
+
+```python
+from typing import TypedDict
+
+from langchain_core.documents import Document
+from langchain_falkordb import FalkorDBVector
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langgraph.graph import END, START, StateGraph
+
+vector_store = FalkorDBVector.from_texts(
+    [
+        "The warranty covers manufacturing defects for two years.",
+        "Standard shipping takes three to five business days.",
+    ],
+    embedding=OpenAIEmbeddings(model="text-embedding-3-small"),
+    host="localhost",
+    port=6379,
+    database="langgraph_rag_example",
+)
+retriever = vector_store.as_retriever(search_kwargs={"k": 1})
+model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+
+class RetrievalState(TypedDict):
+    question: str
+    documents: list[Document]
+    answer: str
+
+
+def retrieve(state: RetrievalState) -> dict[str, list[Document]]:
+    return {"documents": retriever.invoke(state["question"])}
+
+
+def answer(state: RetrievalState) -> dict[str, str]:
+    context = "\n\n".join(doc.page_content for doc in state["documents"])
+    response = model.invoke([
+        ("system", "Answer from the provided context. If it is insufficient, say so."),
+        ("human", f"Context:\n{context}\n\nQuestion: {state['question']}"),
+    ])
+    return {"answer": response.text}
+
+
+rag_builder = StateGraph(RetrievalState)
+rag_builder.add_node("retrieve", retrieve)
+rag_builder.add_node("answer", answer)
+rag_builder.add_edge(START, "retrieve")
+rag_builder.add_edge("retrieve", "answer")
+rag_builder.add_edge("answer", END)
+rag_app = rag_builder.compile()
+
+result = rag_app.invoke({"question": "How long does the warranty last?"})
+print(result["answer"])
+```
+
+The answer should say that the warranty lasts two years. The returned
+`result["documents"]` contains the source document used to generate it.
+
 ## Advanced Usage
 
 ### Multi-Agent GraphRAG System
