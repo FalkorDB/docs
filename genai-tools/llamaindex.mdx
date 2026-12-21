@@ -17,10 +17,10 @@ In a typical RAG (Retrieval-Augmented Generation) setup, LlamaIndex orchestrates
 
 ## Installation
 
-Install LlamaIndex with FalkorDB support:
+Use Python 3.10 or later. Install LlamaIndex with FalkorDB graph store 0.6.0 or later. Older graph store versions do not pass the username and password to the FalkorDB client.
 
 ```bash
-pip install llama-index llama-index-graph-stores-falkordb
+pip install llama-index 'llama-index-graph-stores-falkordb>=0.6.0'
 ```
 
 ## Quick Start
@@ -308,7 +308,7 @@ index = load_index_from_storage(storage_context)
     LlamaIndex is an open-source framework for building LLM-powered applications. It integrates with FalkorDB via the `llama-index-graph-stores-falkordb` package, enabling you to build, query, and manage knowledge graphs as part of your RAG pipeline.
   </Accordion>
   <Accordion title="How do I install LlamaIndex with FalkorDB support?">
-    Install with pip: `pip install llama-index llama-index-graph-stores-falkordb`. Then initialize the graph store with `FalkorDBGraphStore(url='redis://localhost:6379', database='my_graph')`.
+    With Python 3.10 or later, run `pip install llama-index 'llama-index-graph-stores-falkordb>=0.6.0'`. Then initialize the graph store with `FalkorDBGraphStore(url='redis://localhost:6379', database='my_graph')`.
   </Accordion>
   <Accordion title="Can I build a knowledge graph from unstructured documents?">
     Yes. Use `KnowledgeGraphIndex.from_documents(documents, storage_context=storage_context)` to automatically extract entities and relationships from text documents, PDFs, and other formats into a FalkorDB knowledge graph.
