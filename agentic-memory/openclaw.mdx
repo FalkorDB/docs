@@ -83,7 +83,7 @@ confirm that Graphiti stored the episode. Use the same group on the write (`grou
 
 - **Cannot connect:** Check `docker logs openclaw-graphiti`, the health endpoint, and the `/mcp/` URL from
   the gateway's network. Run `openclaw mcp doctor graphiti --probe` again.
-- **Tools missing:** Run `openclaw mcp probe graphiti` to check the server's tool names. Check the MCP
+- **Tools missing:** Run `openclaw mcp probe graphiti --json` to check the server's tool names. Check the MCP
   filter and your agent's tool policy. Registering a server does not override that policy.
 - **Search returns no facts:** Give the episode time to process and check that the group IDs match. If the
   result is still empty, look for extraction or embedding errors in the server logs. Set `OPENAI_API_KEY`
