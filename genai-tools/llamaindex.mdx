@@ -29,6 +29,10 @@ pip install llama-index 'llama-index-graph-stores-falkordb>=0.6.0'
 
 The graph store takes a connection URL. This example defaults to `redis://localhost:6379` and uses `FALKORDB_HOST` and `FALKORDB_PORT` to override it. Set `FALKORDB_USERNAME` and `FALKORDB_PASSWORD` if your server requires authentication. The `database` argument selects the graph by name.
 
+<Warning>
+  This example uses `redis://`, which does not encrypt traffic. Before sending credentials to a remote server, configure an encrypted connection that verifies the server certificate and hostname.
+</Warning>
+
 ```python
 from llama_index.graph_stores.falkordb import FalkorDBGraphStore
 from llama_index.core import (
