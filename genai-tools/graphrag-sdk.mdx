@@ -14,16 +14,21 @@ GraphRAG-SDK builds knowledge graphs from your documents and tables and answers 
 
 It holds the top score on [GraphRAG-Bench](https://graphrag-bench.github.io) across both the multi-document and single-document question sets, and works with any LLM or embedder reachable through LiteLLM, including reasoning models, with no extra setting.
 
-## Quick start
+## Quick start: implement GraphRAG end to end
+
+This example builds a knowledge graph from a piece of text and answers a question over it. Install the SDK, start FalkorDB, and set your LLM provider key:
 
 ```bash
-pip install "graphrag-sdk[litellm,pdf]"
+pip install "graphrag-sdk[litellm]"
 docker run -p 6379:6379 falkordb/falkordb:v4.22.2
+export OPENAI_API_KEY="sk-..."
 ```
 
 <Note>
   GraphRAG-SDK needs FalkorDB **4.20 or later** (FalkorDB 6.0 is supported) and refuses an older server at its first query with `FalkorDBVersionError`. Keep the image tag: a bare `falkordb/falkordb` reuses whatever image Docker has cached, which may be older.
 </Note>
+
+Then connect, ingest, and ask:
 
 ```python
 import asyncio
@@ -36,13 +41,24 @@ async def main():
         # 256 dimensions, to match GraphRAG's default embedding_dimension
         embedder=LiteLLMEmbedder(model="openai/text-embedding-3-large", dimensions=256),
     ) as rag:
-        await rag.ingest("my_document.pdf")
-        await rag.finalize()  # merge duplicate entities, embed, and index
-        answer = await rag.completion("What is the main topic?")
+        # 1. Build the graph: extract entities and relationships from the text
+        await rag.ingest(
+            text="Alice Johnson is a software engineer at Acme Corp in London.",
+            document_id="my_doc",
+        )
+        # 2. Merge duplicate entities, embed, and create indexes
+        await rag.finalize()
+
+        # 3. Ask a question: hybrid graph retrieval, then generation
+        answer = await rag.completion("Where does Alice work?")
         print(answer.answer)
 
 asyncio.run(main())
 ```
+
+To ingest files instead, pass a path: `await rag.ingest("my_document.pdf")`. PDF needs the `pdf` extra (`pip install "graphrag-sdk[litellm,pdf]"`) and Markdown the `markdown` extra.
+
+To use Claude or another provider for the LLM, change the LiteLLM model string and set that provider's key, for example `LiteLLM(model="anthropic/claude-sonnet-5-5")` with `ANTHROPIC_API_KEY`. Keep an embedding model from a provider that offers one. See [Providers](https://docs.falkordb.com/graphrag/providers).
 
 Or skip the local instance and connect to [FalkorDB Cloud](https://app.falkordb.cloud).
 
