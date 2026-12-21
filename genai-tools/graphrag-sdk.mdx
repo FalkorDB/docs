@@ -20,7 +20,7 @@ This example builds a knowledge graph from a piece of text and answers a questio
 
 ```bash
 pip install "graphrag-sdk[litellm]"
-docker run -p 6379:6379 falkordb/falkordb:v4.22.2
+docker run -d -p 127.0.0.1:6379:6379 falkordb/falkordb:v4.22.2
 export OPENAI_API_KEY="sk-..."
 ```
 

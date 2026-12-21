@@ -21,7 +21,7 @@ description: "Official FalkorDB client libraries for Python, Node.js, Java, Rust
 [falkordb-ts][falkordb-ts-url] is the official TypeScript and JavaScript client for Node.js. It is published on npm as `falkordb` and connects to a running FalkorDB server, local or on [FalkorDB Cloud](https://app.falkordb.cloud).
 
 ```bash
-docker run -p 6379:6379 -it falkordb/falkordb:latest
+docker run -d -p 127.0.0.1:6379:6379 falkordb/falkordb:latest
 npm install falkordb
 ```
 
@@ -39,8 +39,8 @@ const db = await FalkorDB.connect({
 
 const graph = db.selectGraph('motogp');
 
-await graph.query(`CREATE (:Rider {name:'Valentino Rossi'})-[:rides]->(:Team {name:'Yamaha'}),
-                          (:Rider {name:'Dani Pedrosa'})-[:rides]->(:Team {name:'Honda'})`);
+await graph.query(`MERGE (:Rider {name:'Valentino Rossi'})-[:rides]->(:Team {name:'Yamaha'})
+                   MERGE (:Rider {name:'Dani Pedrosa'})-[:rides]->(:Team {name:'Honda'})`);
 
 const result = await graph.query(
     `MATCH (r:Rider)-[:rides]->(t:Team) WHERE t.name = $name RETURN r.name`,
