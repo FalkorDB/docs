@@ -16,6 +16,48 @@ description: "Official FalkorDB client libraries for Python, Node.js, Java, Rust
 | [falkordb-ex][falkordb-ex-url]    |  [HexDocs][falkordb-ex-docs] | Elixir  | MIT        | [FalkorDB][falkordb-url]                    | [Hex][falkordb-ex-package]               |
 | [falkordb-rb][falkordb-rb-url]    |  [readme][falkordb-rb-docs] | Ruby     | BSD-3-Clause | [FalkorDB][falkordb-url]                  | [RubyGems][falkordb-rb-package]          |
 
+## TypeScript
+
+[falkordb-ts][falkordb-ts-url] is the official TypeScript and JavaScript client for Node.js. It is published on npm as `falkordb` and connects to a running FalkorDB server, local or on [FalkorDB Cloud](https://app.falkordb.cloud).
+
+```bash
+docker run -d -p 127.0.0.1:6379:6379 falkordb/falkordb:latest
+npm install falkordb
+```
+
+Connect, select a graph, and run a query:
+
+```typescript
+import { FalkorDB } from 'falkordb';
+
+const db = await FalkorDB.connect({
+    host: 'localhost',
+    port: 6379,
+    // username: 'myUsername',
+    // password: 'myPassword',
+});
+
+const graph = db.selectGraph('motogp');
+
+await graph.query(`MERGE (:Rider {name:'Valentino Rossi'})-[:rides]->(:Team {name:'Yamaha'})
+                   MERGE (:Rider {name:'Dani Pedrosa'})-[:rides]->(:Team {name:'Honda'})`);
+
+const result = await graph.query(
+    `MATCH (r:Rider)-[:rides]->(t:Team) WHERE t.name = $name RETURN r.name`,
+    { params: { name: 'Yamaha' } },
+);
+
+console.log(result.data); // [{ 'r.name': 'Valentino Rossi' }]
+
+await db.close();
+```
+
+Use `graph.roQuery()` for read-only queries. See the [falkordb-ts README][falkordb-ts-url] for query parameters, large integers, and the full API.
+
+<Note>
+  This is the client for a FalkorDB server. To embed FalkorDB inside a Node.js process with no separate server, use [FalkorDBLite for TypeScript](/operations/falkordblite/falkordblite-ts) instead.
+</Note>
+
 ## Official Object-Graph Mapping (OGM) Libraries
 
 FalkorDB provides official Object-Graph Mapping (OGM) libraries that allow you to work with graph data using native language objects and structures.
@@ -162,6 +204,9 @@ Information on some of the tasks involved in writing a FalkorDB client can be fo
 <AccordionGroup>
   <Accordion title="Which client library should I use for my project?">
     Use the official client for your language: **falkordb-py** (Python), **falkordb-ts** (Node.js), **jfalkordb** (Java), **falkordb-rs** (Rust), **falkordb-go** (Go), **falkordb-php** (PHP), **NFalkorDB** (C#), **falkordb-ex** (Elixir), or **falkordb-rb** (Ruby). The FalkorDB team maintains these libraries. The Elixir client uses RESP through Redix.
+  </Accordion>
+  <Accordion title="Is there a TypeScript client for FalkorDB?">
+    Yes. The official TypeScript and JavaScript client is **falkordb-ts**, installed with `npm install falkordb`. Connect with `FalkorDB.connect()`, pick a graph with `db.selectGraph()`, and run Cypher with `graph.query()`; see [TypeScript](#typescript) above. FalkorDBLite for TypeScript is a different package that embeds FalkorDB in your process instead of connecting to a server.
   </Accordion>
   <Accordion title="Are the old RedisGraph clients compatible with FalkorDB?">
     Many community clients originally built for RedisGraph may work with FalkorDB due to protocol compatibility, but they are **not officially tested or supported**. For best results and access to the latest features, use the official FalkorDB clients listed in the table above.
