@@ -17,15 +17,21 @@ In a typical RAG (Retrieval-Augmented Generation) setup, LlamaIndex orchestrates
 
 ## Installation
 
-Install LlamaIndex with FalkorDB support:
+Use Python 3.10 or later. Install LlamaIndex with FalkorDB graph store 0.6.0 or later. Older graph store versions do not pass the username and password to the FalkorDB client.
 
 ```bash
-pip install llama-index llama-index-graph-stores-falkordb
+pip install llama-index 'llama-index-graph-stores-falkordb>=0.6.0'
 ```
 
 ## Quick Start
 
 ### 1. Initialize FalkorDB Graph Store
+
+The graph store takes a connection URL. This example defaults to `redis://localhost:6379` and uses `FALKORDB_HOST` and `FALKORDB_PORT` to override it. Set `FALKORDB_USERNAME` and `FALKORDB_PASSWORD` if your server requires authentication. The `database` argument selects the graph by name.
+
+<Warning>
+  This example uses `redis://`, which does not encrypt traffic. Before sending credentials to a remote server, configure an encrypted connection that verifies the server certificate and hostname.
+</Warning>
 
 ```python
 from llama_index.graph_stores.falkordb import FalkorDBGraphStore
@@ -36,10 +42,14 @@ from llama_index.core import (
 )
 import os
 
+host = os.getenv("FALKORDB_HOST", "localhost")
+port = int(os.getenv("FALKORDB_PORT", 6379))
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+
 # Initialize FalkorDB graph store
 graph_store = FalkorDBGraphStore(
-    hostname=os.getenv("FALKORDB_HOST", "localhost"),
-    port=int(os.getenv("FALKORDB_PORT", 6379)),
+    url=f"redis://{host}:{port}",
     username=os.getenv("FALKORDB_USERNAME"),
     password=os.getenv("FALKORDB_PASSWORD"),
     database="my_knowledge_graph",
@@ -302,7 +312,7 @@ index = load_index_from_storage(storage_context)
     LlamaIndex is an open-source framework for building LLM-powered applications. It integrates with FalkorDB via the `llama-index-graph-stores-falkordb` package, enabling you to build, query, and manage knowledge graphs as part of your RAG pipeline.
   </Accordion>
   <Accordion title="How do I install LlamaIndex with FalkorDB support?">
-    Install with pip: `pip install llama-index llama-index-graph-stores-falkordb`. Then initialize the graph store with `FalkorDBGraphStore(hostname='localhost', port=6379, database='my_graph')`.
+    With Python 3.10 or later, run `pip install llama-index 'llama-index-graph-stores-falkordb>=0.6.0'`. Then initialize the graph store with `FalkorDBGraphStore(url='redis://localhost:6379', database='my_graph')`.
   </Accordion>
   <Accordion title="Can I build a knowledge graph from unstructured documents?">
     Yes. Use `KnowledgeGraphIndex.from_documents(documents, storage_context=storage_context)` to automatically extract entities and relationships from text documents, PDFs, and other formats into a FalkorDB knowledge graph.
