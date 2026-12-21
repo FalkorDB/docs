@@ -37,7 +37,7 @@ Graphiti provides a powerful abstraction layer for building knowledge graphs tha
 
 - Python 3.11 or higher
 - FalkorDB instance (Cloud or self-hosted)
-- OpenAI API key (for embeddings and LLM features)
+- OpenAI API key, set as the `OPENAI_API_KEY` environment variable (for embeddings and LLM features)
 
 ### Installation
 
@@ -154,7 +154,7 @@ results = await graphiti.search(
     search_filters=SearchFilters(
         valid_at=[[
             DateFilter(
-                date=datetime(2024, 3, 1),
+                date=datetime(2024, 4, 1),
                 comparison_operator=ComparisonOperator.less_than_equal,
             )
         ]]
@@ -233,7 +233,7 @@ If you can't connect to FalkorDB:
 - 📓 [Blog: Get Started with Graphiti](https://www.falkordb.com/blog/graphiti-get-started/)
 - 💻 [Graphiti GitHub Repository](https://github.com/getzep/graphiti)
 - 📝 [Google Colab Example](https://colab.research.google.com/drive/1HbDPKlsz9tYfRGeWHn60vsWeGhFIsqyF?usp=sharing)
-- 🔗 [FalkorDB Configuration Guide](https://help.getzep.com/graphiti/configuration/graph-db-configuration#falkordb)
+- 🔗 [FalkorDB Configuration Guide](https://help.getzep.com/graphiti/configuration/falkordb-configuration)
 
 ## Next Steps
 
