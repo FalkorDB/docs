@@ -152,7 +152,7 @@ function GraphVisualization() {
 | :--- | :--- |
 | `setData(data)` | Set the graph data (nodes and links). Automatically triggers layout simulation and loading states. |
 | `getData()` | Get the current graph data in the simplified format. |
-| `setGraphData(data)` | Set graph data in the internal format (with computed properties). Use for better performance when you already have `GraphData` format. |
+| `setGraphData(data)` | Update the graph from a complete `Data` object, reusing existing nodes and their positions where possible. Tree and radial layouts can be recomputed. |
 | `getGraphData()` | Get the current graph data in the internal format with all computed properties. |
 | `setConfig(config)` | Configure the graph visualization and behavior. Accepts a `CanvasConfig` object. |
 | `setWidth(width)` | Set canvas width in pixels. |
@@ -228,7 +228,7 @@ Move the shared `largeGraph` fields (`enabled`, `viewportPadding`,
 `threeD.largeGraph` retains only `maxLabeledElements` and `nodeInstancing`.
 Old flat mode-specific settings, including nested fields, throw a `TypeError`
 with migration guidance. See the
-[Canvas 0.5.0 migration guide](https://github.com/FalkorDB/falkordb-ui/blob/main/web-components/canvas/MIGRATION-v0.5.0.md)
+[Canvas 0.5.0 migration guide](https://github.com/FalkorDB/falkordb-ui/blob/canvas-v0.5.0/web-components/canvas/MIGRATION-v0.5.0.md)
 for the complete mapping.
 
 If you mutate computed `GraphLink` objects returned by the native graph
@@ -273,8 +273,12 @@ retained when switching dimensions.
 | `eventHandlers` | | Callbacks for graph interaction and lifecycle events. |
 
 For the complete list and defaults of the nested style, simulation, and
-interaction options, see the [Canvas configuration reference](https://github.com/FalkorDB/falkordb-ui/blob/main/web-components/canvas/README.md#configuration-options)
-and the [TypeScript definitions](https://github.com/FalkorDB/falkordb-ui/blob/main/web-components/canvas/src/canvas-types.ts).
+interaction options, see the [Canvas 0.5.0 configuration reference](https://github.com/FalkorDB/falkordb-ui/blob/canvas-v0.5.0/web-components/canvas/README.md#configuration-options)
+and the [TypeScript definitions](https://github.com/FalkorDB/falkordb-ui/blob/canvas-v0.5.0/web-components/canvas/src/canvas-types.ts).
+
+Shared `nodeStyle.strokeWidthUnselected` and `strokeWidthSelected` default to
+`0.5` and `1`, respectively. Their values are screen pixels in 2D and world
+units in 3D.
 
 #### Captions and text sizes
 
@@ -421,7 +425,10 @@ Switching dimensions recomputes the layout. Mode-specific configurations and
 saved views are retained; switching back restores a saved view when available
 and otherwise fits the graph. A full `setData()` replacement clears both saved
 views: active 2D auto-fits, and active 3D refits after the new layout is applied.
-Incremental `setGraphData()` updates retain the inactive view. Data,
+Incremental `setGraphData()` updates reuse existing nodes and retain the
+inactive view; tree and radial layouts can be recomputed. Restoring a saved
+viewport or camera state after `setData()` cancels the pending auto-fit for
+the active renderer. Data,
 selection, colors, captions, and event handlers carry over when switching
 dimensions. In 3D, left-drag the background to rotate and right-drag to pan
 one projected CSS pixel per pointer pixel without changing the viewing angle.
@@ -567,6 +574,15 @@ object with `selected`, `dimmed`, and `opacity` fields. A custom node replaces
 the built-in body but retains its caption and selection outline; a custom
 link replaces the line but retains its relationship label.
 
+For Canvas 0.5.0, install a compatible Three.js version. TypeScript users
+should also install matching type definitions to avoid incompatible
+`Object3D` types:
+
+```bash
+npm install 'three@^0.186.1'
+npm install --save-dev '@types/three@^0.186.0'
+```
+
 ```typescript
 import * as THREE from 'three';
 
@@ -627,8 +643,6 @@ trimming; the callback is responsible for the custom geometry.
 
 #### Three.js resource ownership
 
-For this example, install `three` in your application as well.
-
 Canvas reference-counts each distinct geometry, material, and reachable texture
 across active custom visuals. A replacement acquires its resources before the
 old visual releases them. Removing a visual or tearing down the 3D renderer
@@ -674,6 +688,9 @@ The shared `largeGraph` options are:
 | `skipLabelsAtLowZoom` | `true` | Skip node labels at low zoom |
 | `skipArrowsAtLowZoom` | `true` | Skip link arrowheads at low zoom |
 | `skipLinkLabelsAtLowZoom` | `true` | Skip link relationship labels at low zoom |
+
+When low-zoom arrow skipping is enabled, selected arrows are also hidden in 3D.
+Disable `skipArrowsAtLowZoom` to keep arrowheads visible at low zoom.
 
 In 2D, node bounds extend `size + 2` world units from the center, with outside
 captions also considered. The rendering check includes glow spread so visible
@@ -775,7 +792,7 @@ Requires support for Web Components (Custom Elements), ES Modules, Shadow DOM, a
     Tune the shared `largeGraph` settings and `threeD.largeGraph` instancing/caption options, call `setAnimation(false)` once the layout settles, and consider a deterministic layout such as `tree` for static graphs. Each mode exposes culling diagnostics through its namespace.
   </Accordion>
   <Accordion title="How do I keep the user's zoom and position when I update the data?">
-    In 2D, use `canvas.twoD.getViewport()` and `canvas.twoD.setViewport()`. In 3D, use `canvas.threeD.getCameraState()` and `canvas.threeD.setCameraState()`.
+    For incremental updates, `setGraphData()` reuses existing nodes, though tree and radial layouts can be recomputed. Save and restore a 2D view with `canvas.twoD.getViewport()` and `canvas.twoD.setViewport()`, or a 3D view with `canvas.threeD.getCameraState()` and `canvas.threeD.setCameraState()`. After a full `setData()` replacement, restoring the active view cancels its pending auto-fit.
   </Accordion>
   <Accordion title="Which browsers does FalkorDB Canvas support?">
     The latest versions of Chrome, Edge, Firefox, and Safari. It needs Custom Elements, Shadow DOM, ES Modules, and HTML5 Canvas support.
