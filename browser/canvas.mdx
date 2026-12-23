@@ -277,8 +277,8 @@ interaction options, see the [Canvas 0.5.0 configuration reference](https://gith
 and the [TypeScript definitions](https://github.com/FalkorDB/falkordb-ui/blob/canvas-v0.5.0/web-components/canvas/src/canvas-types.ts).
 
 Shared `nodeStyle.strokeWidthUnselected` and `strokeWidthSelected` default to
-`0.5` and `1`, respectively. Their values are screen pixels in 2D and world
-units in 3D.
+`0.5` and `1`, respectively. Their values are world units in both 2D and 3D,
+so their apparent screen width changes with zoom.
 
 #### Captions and text sizes
 
@@ -649,8 +649,8 @@ old visual releases them. Removing a visual or tearing down the 3D renderer
 releases its lease.
 
 Canvas replaces each leased resource's `dispose()` method with a no-op on the
-resource itself, so all aliases see that change. Calls to `dispose()` are
-deferred while leased. After the final active visual releases it, Canvas calls
+resource itself, so all aliases see that change. Calls to `dispose()` have no
+effect while leased. After the final active visual releases it, Canvas calls
 the captured original disposer once; the no-op remains afterward. External
 references and other renderers do not create leases or keep the resource
 alive. If another owner needs a resource after Canvas releases it, provide
