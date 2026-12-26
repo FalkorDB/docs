@@ -1,0 +1,100 @@
+---
+title: "Migration guide: upgrade FalkorDB Enterprise 1.0 to 1.1"
+sidebarTitle: "1.0 to 1.1"
+description: "Update scripts that call the FalkorDB Browser's removed app download endpoints, or that change a deployment's FalkorDB version, before upgrading to FalkorDB Enterprise 1.1."
+icon: "right-left"
+---
+
+FalkorDB Enterprise 1.1 ships FalkorDB Browser 2.9.2. Browser 2.9 removes two
+endpoints from the Browser's own API. The Browser UI doesn't use them. Only
+scripts or tools that call these endpoints directly need a change.
+
+From 1.1, the Admin Server also takes a backup of a deployment before it
+changes its FalkorDB version. Scripts that change `spec.version` through the
+API or the Admin CLI need a change; the Admin UI needs none.
+
+## Who is affected
+
+| Situation | Action required |
+| --- | --- |
+| You use the Browser only through its web UI | None. |
+| A script or tool calls `/api/app-links` or `/api/app-download/android` on the Browser | Remove those calls before upgrading. |
+| You upgrade deployments only in the Admin UI | None. The dialog says a backup is taken first. |
+| A script changes a deployment's `spec.version` with `PATCH` or `PUT`, or runs `falkordb-admin deployments upgrade --version` | Handle the `202` answer and wait for the change, or skip the backup. |
+| Your installation has no default backup repository | Configure one, or skip the backup on each version change. |
+| An admin account still uses the default password from a chart up to 1.0.0-beta.3 | Reset it from Kubernetes before upgrading. |
+| People sign in with Google or Azure AD OAuth | Check that each person has one account, of the right source. |
+| You turned off **Local Users** in Settings, or rely on OAuth group names containing "admin" | Check that admins can still sign in. |
+| Viewers download support packages | Ask an admin to download them. |
+
+## 1. Remove calls to the app download endpoints
+
+| Endpoint | Before | After |
+| --- | --- | --- |
+| `/api/app-links` | Returned download links for the native Browser apps | Removed; returns `404` |
+| `/api/app-download/android` | Served the Android app download | Removed; returns `404` |
+
+The Browser no longer offers native app downloads from inside the Browser. Find
+native installers on the
+[falkordb-browser releases page](https://github.com/FalkorDB/falkordb-browser/releases)
+instead. See the
+[falkordb-browser 2.9.0 release notes](https://github.com/FalkorDB/falkordb-browser/releases/tag/v2.9.0).
+
+## 2. Expect a backup before a FalkorDB version change
+
+| | Before | After |
+| --- | --- | --- |
+| Answer to a `PATCH` or `PUT` that changes `spec.version` | `200`; the version is written at once | `202` with a `queued` entry (`backupFirst: true`); the version is written once the backup completes |
+| Deployment that isn't running | The version is written | `409` |
+| No default backup repository | The version is written | `409` |
+| A second version change while one waits for its backup | Not applicable | `409` |
+
+Choose one of the following for each script:
+
+- **Keep the backup.** Treat `202` as success, then poll the deployment until
+  `spec.version` is the new version and `status.state` is `Running`. If the
+  backup fails, the version doesn't change: the operation is listed as failed
+  in `GET /api/clusters/{name}/maintenance`.
+- **Skip the backup.** Add `skipBackup=true` to the request, or
+  `--skip-backup` to `falkordb-admin deployments upgrade`, or check **Skip
+  the backup** in the Admin UI's dialog. The request then
+  behaves as it did in 1.0. Do this only when you take your own backup first.
+
+A version change that was queued for a maintenance window before the upgrade
+to 1.1 also gets a backup when its window opens. If that backup can't be
+taken, the change is listed as failed; cancel it and send it again.
+
+A change of the addon component definition alone is unchanged. See
+[The backup taken first](/enterprise/upgrades/falkordb-version#the-backup-taken-first).
+
+## 3. Review sign-in and role changes
+
+1.1 closes several gaps in sign-in and role assignment. Each of these can
+lock someone out or lower their role after the upgrade:
+
+| | Before | After |
+| --- | --- | --- |
+| Admin account still on the published default password | Signs in, then must change the password | Refused with `403`; reset the password from Kubernetes, see [Reset the admin password](/enterprise/operations/reset-admin-password) |
+| OAuth sign-in whose email matches a local account | Signs into the local account | Refused |
+| OAuth account already in use | Matched by email | Matched by the provider's user ID; bound on the first sign-in after the upgrade |
+| Google account with an unverified email | Signs in | Refused |
+| Azure `mail` outside the user's UPN domain, multi-tenant app | Signs in | Refused |
+| OAuth group not in your group mappings, name contains "admin" or "operator" | `admin` or `operator` | `viewer` |
+| **Local Users** turned off in Settings | Password sign-in still worked | Password sign-in refused |
+| Viewer downloads a support package | Allowed | Refused; needs `admin:update` |
+| Custom role with `users:update` resets an admin's password | Allowed | Needs `rbac:update` too |
+
+Before upgrading:
+
+1. Sign in as each admin account. If any still uses the default password,
+   reset it as described in [Reset the admin password](/enterprise/operations/reset-admin-password).
+2. If someone has both a local account and an OAuth account with the same
+   email, decide which one they keep and delete the other.
+3. If you rely on OAuth group names rather than explicit group mappings to
+   make people admins, add an exact mapping for each admin group.
+4. If you turned off **Local Users**, make sure at least one admin signs in
+   with OAuth.
+
+## 4. Upgrade
+
+Upgrade with `install.sh` as usual. See [Upgrade FalkorDB Enterprise](/enterprise/upgrades/enterprise).

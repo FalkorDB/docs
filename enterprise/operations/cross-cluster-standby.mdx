@@ -1,0 +1,677 @@
+---
+title: "Run a warm standby in another Kubernetes cluster"
+sidebarTitle: "Cross-cluster standby"
+description: "Keep a follower of a FalkorDB deployment in a second region, and switch over, fail over and rejoin by hand with the Admin CLI."
+icon: "arrows-left-right"
+---
+
+This runbook keeps a copy of a deployment in a second Kubernetes cluster,
+usually in another region, and moves the primary role between the two by hand.
+Each Kubernetes cluster runs its own FalkorDB Enterprise installation, and you
+drive both Admin Servers with the Admin CLI. Nothing coordinates the two sides
+for you: you run each step, and check the result before the next one.
+
+The building blocks are documented elsewhere. This page is the order to use
+them in, and the checks between steps:
+
+- [Follower](/enterprise/databases/follower): follow, fence, promote and demote.
+- [Check replication](/enterprise/databases/sentinel#check-replication): the replication
+  state each Admin Server reads.
+- [Share credentials across Kubernetes clusters](/enterprise/security#share-credentials-across-kubernetes-clusters)
+  and [Sign with your own CA](/enterprise/databases/tls#sign-with-your-own-ca).
+- [Limit write loss](/enterprise/databases/write-loss): `min-replicas-to-write` and `WAIT`.
+
+The examples use a primary `graph-eu` in the `eu` Kubernetes cluster and a
+standby `graph-us` in the `us` one, both in namespace `team-a`, with external
+domains `eu.db.example.com` and `us.db.example.com`.
+
+<Warning>
+  Replication between the two deployments is asynchronous. A planned
+  switchover moves every write to the new primary only if writes stop and
+  you check offsets as described; a write that gets in after the check is
+  kept in the snapshot the rejoin takes, not on the new primary. An unplanned
+  failover loses the writes the standby never received. `min-replicas-to-write`
+  can limit that loss, and if the old region comes back with its volumes, the
+  rejoin keeps those writes in a snapshot for you to replay by hand. If its
+  volumes are lost, so are those writes.
+</Warning>
+
+## Before you start
+
+| Requirement | Why |
+| --- | --- |
+| A FalkorDB Enterprise installation in each Kubernetes cluster, each with its own valid [license](/enterprise/licensing) | Fencing, following, promoting and demoting change deployments. Without a valid license, an Admin Server is read-only and refuses them: only restart, start and stop, switchover and on-demand backups still work. Check with `license status` on both sides before you need them. |
+| The same FalkorDB Enterprise release on both sides | Upgrade each installation with the [install script](/enterprise/upgrades/enterprise), one after the other. |
+| [External DNS](/enterprise/deployment/external-dns) in both Kubernetes clusters, and both deployments with `networking.externalDomain` | Each side follows the other by its per-node DNS names, and those must resolve and answer across regions. |
+| A ready [backup repository](/enterprise/operations/backups) in both installations, the one each deployment's backup policy writes to (the default one unless the policy names another) | A former primary is demoted with a snapshot of its data, taken to that repository. |
+| Matching deployments: same topology (`standalone` or `replication`, not sharded), FalkorDB version, node size and persistent storage (`spec.nodes.storage`) | Either side may become the primary. A deployment on ephemeral storage can't be demoted: fencing restarts its nodes, which would lose its data before the snapshot. |
+| With TLS, certificates signed by a CA both sides share | Each side checks the other against its own CA before it sends the replication password. Use the FalkorDB Enterprise issuer with the same [CA Secret](/enterprise/databases/tls#sign-with-your-own-ca) in both Kubernetes clusters. A follower can't be created with cert-manager, or with your own Secret in another namespace: its CA isn't known before the deployment exists, so the create answers `422` on `spec.security.tls`. A demotion makes the deployment follow, so it is refused with `422` wherever following would be. |
+
+### Point the Admin CLI at both Admin Servers
+
+The CLI keeps one server URL and session per config file. Give each Admin
+Server its own, and a shell function to save typing:
+
+```bash
+eu() { FALKORDB_ADMIN_CLI_CONFIG=~/.falkordb/admin-cli/eu.json falkordb-admin "$@"; }
+us() { FALKORDB_ADMIN_CLI_CONFIG=~/.falkordb/admin-cli/us.json falkordb-admin "$@"; }
+
+eu login --url https://admin.eu.example.com --email admin@example.com --password-stdin < admin-eu.password
+us login --url https://admin.us.example.com --email admin@example.com --password-stdin < admin-us.password
+```
+
+`--password-stdin` reads the password from standard input, so feed it from a
+file only you can read, or a pipe from your password manager's CLI. Without
+input, the command waits for you to type the password and press Ctrl-D.
+
+The rest of this page uses `eu` and `us` for `falkordb-admin` against each
+side. See [Admin CLI](/enterprise/reference/cli) for logging in.
+
+## Set up the standby
+
+<Steps>
+  <Step title="Create the shared password Secret on both sides">
+    Both deployments read their `default` password from the same Secret, so
+    clients keep their password after a switchover and each side can
+    authenticate to the other as its replication account. Create it with the
+    same value in `team-a` in both Kubernetes clusters. Keep the password in a
+    file only you can read, with no trailing newline, rather than on the
+    command line, where it would land in your shell history and in
+    `kubectl`'s process arguments.
+
+    First check whether either side already has a `graph-default` Secret,
+    and that any that exists keeps a non-empty password under the
+    `password` key, the one the deployments read:
+
+    ```bash
+    secret() { kubectl --context "$1" get secret graph-default --namespace team-a "${@:2}"; }
+    password() { secret "$1" -o go-template='{{with .data.password}}{{base64decode .}}{{end}}'; }
+    for side in eu us; do
+      if ! secret "$side" >/dev/null 2>&1; then echo "$side: missing"
+      elif [ -z "$(password "$side")" ]; then echo "$side: NO PASSWORD KEY"
+      else echo "$side: ok"; fi
+    done
+    ```
+
+    Fix any `NO PASSWORD KEY` first. If no deployment uses that Secret,
+    delete it with
+    `kubectl --context <side> delete secret graph-default --namespace team-a`.
+    If its password is under another key, recreate it with that value under
+    `password`. Then this reuses the password of the Secret that exists on
+    either side, or generates one if neither has it, in a new temporary file
+    that `mktemp` creates readable only by you. It creates the Secret where
+    it's missing, and prints a digest of each side's password. `kubectl`
+    decodes the values itself, so the commands work the same on Linux and
+    macOS:
+
+    ```bash
+    pwfile=$(mktemp)
+    if secret eu >/dev/null 2>&1; then
+      password eu > "$pwfile"
+    elif secret us >/dev/null 2>&1; then
+      password us > "$pwfile"
+    else
+      openssl rand -base64 32 | tr -d '/+=\n' > "$pwfile"
+    fi
+    if [ -s "$pwfile" ]; then
+      for side in eu us; do
+        secret "$side" >/dev/null 2>&1 ||
+          kubectl --context "$side" create secret generic graph-default \
+            --namespace team-a --from-file=password="$pwfile"
+      done
+    else
+      echo "empty password: run the check above" >&2
+    fi
+    for side in eu us; do
+      printf '%s ' "$side"; password "$side" | shasum -a 256
+    done
+    rm "$pwfile"
+    ```
+
+    Don't go on until both digests match and neither starts `e3b0c442`, the
+    digest of an empty password. If they differ, the Secret existed
+    on both sides with different passwords. Before either deployment exists,
+    delete the one you don't want with
+    `kubectl --context <side> delete secret graph-default --namespace team-a`
+    and run the block again. If one deployment already uses its side's
+    Secret, keep that one and delete the other before you create the second
+    deployment.
+
+    To use a password you already have when neither side has the Secret yet,
+    write it to `"$pwfile"` instead of the `openssl` line, for example with
+    your password manager's CLI, without a trailing newline.
+    Keep it in your password manager either way: you need it to reach the
+    deployments.
+
+    Each side uses this one Secret, `graph-default`, in two places:
+
+    | Where | Field | Why |
+    | --- | --- | --- |
+    | Both deployments | `security.auth.passwordSecretRef` | Sets the `default` password, which the replication account `kbreplicator` takes too. |
+    | Whichever side follows, now `graph-us`, later `graph-eu` | `replication.source.passwordSecretRef`, or `--password-secret graph-default` with `follow` and `demote` | The follower logs in to its source as `kbreplicator` with this password. |
+
+    The password is fixed once a deployment exists, so set it this way on
+    both before you start; it can't be added later.
+
+    Do the same for an ACL user your applications use, if any. See
+    [Share credentials across Kubernetes clusters](/enterprise/security#share-credentials-across-kubernetes-clusters).
+  </Step>
+  <Step title="Create the primary">
+    Create `graph-eu` with `networking.externalDomain` and
+    `security.auth.passwordSecretRef` naming the Secret:
+
+    ```json
+    {
+      "schemaVersion": 1,
+      "metadata": { "name": "graph-eu", "namespace": "team-a" },
+      "spec": {
+        "topology": { "mode": "replication", "replicas": 2 },
+        "sentinels": {},
+        "nodes": { "storage": { "size": "50Gi" } },
+        "networking": { "externalDomain": "eu.db.example.com" },
+        "security": {
+          "auth": { "passwordSecretRef": { "name": "graph-default", "key": "password" } }
+        }
+      }
+    }
+    ```
+
+    ```bash
+    eu deployments create --file graph-eu.json
+    ```
+
+    An existing deployment can be the primary too, if it already reads its
+    password from a Secret and has an external domain: the password source
+    can't change once a deployment exists.
+  </Step>
+  <Step title="Create the standby as a follower">
+    Create `graph-us` with the same spec, its own external domain, and
+    `spec.replication` following the primary's node by its DNS name. Use the
+    same Secret for the replication password:
+
+    ```json
+    {
+      "schemaVersion": 1,
+      "metadata": { "name": "graph-us", "namespace": "team-a" },
+      "spec": {
+        "topology": { "mode": "replication", "replicas": 2 },
+        "sentinels": {},
+        "nodes": { "storage": { "size": "50Gi" } },
+        "networking": { "externalDomain": "us.db.example.com" },
+        "security": {
+          "auth": { "passwordSecretRef": { "name": "graph-default", "key": "password" } }
+        },
+        "replication": {
+          "mode": "follower",
+          "source": {
+            "host": "graph-eu-falkordb-0.graph-eu.eu.db.example.com",
+            "port": 6379,
+            "passwordSecretRef": { "name": "graph-default", "key": "password" }
+          }
+        }
+      }
+    }
+    ```
+
+    ```bash
+    us deployments create --file graph-us.json
+    ```
+
+    `source.host` names one node. Use the node `eu operations replication`
+    shows as `primary`. With TLS, give `graph-us` the FalkorDB Enterprise
+    issuer and the same CA Secret as `graph-eu` (`security.tls.caSecretRef`).
+    The Admin Server reads that CA Secret before the source check: one with
+    no certificate under its key is refused with `422`, and one it can't
+    read with `503`. See
+    [Create a follower](/enterprise/databases/follower#create-a-follower)
+    for what the Admin Server checks first.
+  </Step>
+  <Step title="Bound the write loss, if you need to">
+    To stop the primary taking writes when fewer than `min-replicas-to-write`
+    replicas acknowledged it within the last `min-replicas-max-lag` seconds,
+    set both on both deployments, so the bound holds whichever side is
+    primary. It counts recent acknowledgments, not how far behind a replica
+    is. See
+    [Limit write loss](/enterprise/databases/write-loss), which also explains why it
+    can't require that the standby in particular received a write.
+  </Step>
+  <Step title="Check it replicates">
+    Run the checks in [Check replication](#check-replication) below. Every
+    `graph-us` node should be a replica of the `graph-eu` primary, with its
+    link `up`.
+  </Step>
+</Steps>
+
+## Check replication
+
+Read the replication state on both sides. Each read runs a short Job, so it
+takes a few seconds.
+
+```bash
+eu operations replication graph-eu --namespace team-a --output json > eu.json
+us operations replication graph-us --namespace team-a --output json > us.json
+
+jq '.pods[] | {pod, role, replId, offset, primaryAddress, linkStatus}' eu.json us.json
+jq '.pods[] | select(.role == "primary") | .replicas' eu.json
+```
+
+| Check | Healthy standby |
+| --- | --- |
+| `graph-us` nodes | `role` `replica`, `primaryAddress` the source as `host:port`, for example `graph-eu-falkordb-0.graph-eu.eu.db.example.com:6379`, `linkStatus` `up`, `syncInProgress` `false` |
+| `replId` | The same on every node of both deployments |
+| The `graph-eu` primary's `replicas` | Lists the `graph-us` nodes next to its own, with `state` `online` and a small `lagBytes` |
+| `offset` | Each `graph-us` node's is close to the `graph-eu` primary's. Both keep growing a little after writes stop: the primary pings its replicas through the replication stream every few seconds. |
+
+A fenced deployment's nodes show `role` `replica`, `primaryAddress`
+`fenced.invalid:<port>` and `linkStatus` `down`:
+they follow nothing. Without the CLI, `GET /api/clusters/{name}/replication`
+returns the same body.
+
+## Planned switchover between regions
+
+Moves the primary role from `graph-eu` to `graph-us` while both run, for
+example ahead of maintenance in `eu`. Checked as below, it loses no writes.
+Clients get `READONLY` errors from the moment you fence `graph-eu` until they
+reach `graph-us`.
+
+<Steps>
+  <Step title="Check the standby is in sync">
+    Run [Check replication](#check-replication). Don't go on while a
+    `graph-us` node is down, syncing, or far behind.
+  </Step>
+  <Step title="Stop writes and let the standby catch up">
+    Stop your applications writing to `graph-eu`, and make sure every
+    client's last write returned. Then read the state again until every
+    `graph-us` node in the `graph-eu` primary's `replicas` shows `lagBytes`
+    `0`, in two reads a few seconds apart; a ping between reads can show a
+    few bytes for a moment:
+
+    ```bash
+    eu operations replication graph-eu --namespace team-a --output json \
+      | jq '.pods[] | select(.role == "primary") | {offset, replicas}'
+    ```
+
+    `lagBytes` `0` means each `graph-us` node acknowledged the whole
+    replication stream the primary had sent at that read. With writes
+    stopped first, that includes every write `graph-eu` took. A write that
+    got in after the read isn't covered; the fence and the rejoin below
+    catch it.
+  </Step>
+  <Step title="Fence the old primary">
+    ```bash
+    eu deployments fence graph-eu --namespace team-a
+    ```
+
+    Before it restarts the nodes, the Admin Server reads each node's
+    replication state and records it on the deployment, so the fence takes a
+    little longer. A later demotion uses that record to tell which node took
+    the writes. Wait until its nodes have restarted and it is running again.
+    From now on it takes no writes, even from a client you missed. The `graph-us` nodes
+    show `linkStatus` `down`. Check that the `graph-eu` Sentinels no longer
+    monitor it, as in [Promote a follower](/enterprise/databases/follower#promote-a-follower).
+
+    A write that reached `graph-eu` after your check isn't in `graph-us`.
+    The [rejoin](#rejoin-the-old-primary) below keeps it in a snapshot, and
+    reports it, for you to replay.
+  </Step>
+  <Step title="Save the standby's replication state">
+    While the `graph-us` nodes still hold the `graph-eu` history, save their
+    state. The rejoin compares it with `graph-eu`'s:
+
+    ```bash
+    us operations replication graph-us --namespace team-a --output json > us-before-fence.json
+    ```
+
+    Fencing restarts the nodes, and a restarted node usually starts a new
+    replication history, so a state read after this step can't be compared.
+  </Step>
+  <Step title="Fence and promote the standby">
+    A follower can't be promoted, so fence it first, wait until it is running
+    again, then promote it:
+
+    ```bash
+    us deployments fence graph-us --namespace team-a
+    us deployments promote graph-us --namespace team-a
+    ```
+
+    Follow the operation with `us deployments operations graph-us --namespace team-a`.
+    It has succeeded once `us operations replication` shows one `primary`
+    and the other nodes replicating it with their links `up`. The Admin
+    Server then removes `spec.replication`, and the nodes restart: wait until
+    they have and `graph-us` is running again before you point `graph-eu` at
+    it. A node that is restarting can't be resolved or reached, so a rejoin
+    started then fails its source check and leaves `graph-eu` fenced.
+  </Step>
+  <Step title="Move your clients">
+    Point your applications at `graph-us`, by its
+    [external DNS names](/enterprise/deployment/external-dns) or its Sentinels, and let
+    them write again. How you switch them, a DNS record or a configuration
+    change, is yours.
+  </Step>
+  <Step title="Point the old primary at the new one">
+    [Rejoin the old primary](#rejoin-the-old-primary) as described below,
+    with `us-before-fence.json` as the new primary's state. Its divergence
+    report should say `none`. If it says `diverged`, `graph-eu`'s replication
+    stream went on past what `graph-us` received. That can be only the
+    primary's pings, sent every few seconds even without writes, or a write
+    that reached `graph-eu` after your catch-up check. A few dozen bytes are
+    usually pings; check the snapshot for actual writes as in
+    [Recover diverged data](#recover-diverged-data). It can also say
+    `unknown`, when the fence restarted the snapshot's node on a fresh
+    history and writes between the fence's read and the fence couldn't be
+    measured; then compare by hand.
+  </Step>
+</Steps>
+
+To move the primary back later, run the same steps with the two sides
+swapped.
+
+## Unplanned failover
+
+The `eu` region is lost, or `graph-eu` can't be reached for longer than you
+can wait. `graph-us` takes over with what it received.
+
+<Steps>
+  <Step title="Make sure the old primary takes no writes">
+    Once `graph-us` is promoted, any write `graph-eu` still takes diverges.
+    An `eu` Admin Server that doesn't answer only shows that you can't reach
+    the control plane: `graph-eu`'s nodes may still run and take writes from
+    clients that reach them, for example during a network partition.
+
+    - If the `eu` Admin Server answers, fence `graph-eu` first, as in the
+      [planned switchover](#planned-switchover-between-regions).
+    - If it doesn't, confirm another way that `graph-eu` takes no writes: the
+      region is down, or you have blocked all traffic to its nodes' data
+      ports, existing connections included, for example with firewall or
+      network policy rules. Removing DNS records isn't enough: clients cache
+      addresses and keep open connections.
+    - If you can't confirm either, decide whether to wait or to go on with two
+      deployments taking writes until you can fence `graph-eu`. The
+      [rejoin](#rejoin-the-old-primary) keeps what `graph-eu` took in a
+      snapshot, but merging it back is up to you.
+  </Step>
+  <Step title="Save the standby's replication state">
+    On `us`, the `graph-us` nodes show `linkStatus` `down`. Save their state
+    before you fence them: it records how far the standby got along the
+    `graph-eu` history, and the rejoin compares it with `graph-eu`'s.
+
+    ```bash
+    us operations replication graph-us --namespace team-a --output json > us-at-failover.json
+    ```
+
+    Fencing restarts the nodes, and a restarted node usually starts a new
+    replication history, so a state read later can't be compared.
+  </Step>
+  <Step title="Fence the standby">
+    ```bash
+    us deployments fence graph-us --namespace team-a
+    ```
+
+    Wait until its nodes have restarted and it is running again.
+  </Step>
+  <Step title="Promote it">
+    ```bash
+    us deployments promote graph-us --namespace team-a
+    ```
+
+    The operation promotes the node KubeBlocks shows as primary, node 0
+    unless it is down. If another node received more of `graph-eu`'s data,
+    the node being promoted first catches up from it, so no write any node
+    holds is lost. The other nodes then follow it. A promotion fails while a
+    node doesn't answer. If one can't come back, and you accept
+    losing what only it received, add `--allow-unreachable-pods`. See
+    [Promote a follower](/enterprise/databases/follower#promote-a-follower).
+  </Step>
+  <Step title="Move your clients">
+    Point your applications at `graph-us`, and check that writes succeed.
+  </Step>
+</Steps>
+
+Writes `graph-eu` accepted that never reached `graph-us` are not in
+`graph-us`. If the `eu` region comes back with `graph-eu`'s volumes, they are
+still there, and the rejoin snapshots them before anything replaces them.
+Getting them into `graph-us` is up to you. If the volumes are lost, those
+writes are lost too.
+
+<Warning>
+  If `graph-eu` was only cut off rather than lost, and you went on without
+  confirming it takes no writes, clients that reach it keep writing to it
+  until you fence it. Those writes diverge too, and the rejoin keeps them in
+  the same snapshot.
+</Warning>
+
+## Rejoin the old primary
+
+When the `eu` region comes back, `graph-eu` starts again as a primary that
+holds writes `graph-us` doesn't have, and `graph-us` holds writes it doesn't
+have. Demoting it snapshots its data to backup storage, then makes it follow
+`graph-us`. The two deployments swap roles: `graph-eu` becomes the standby.
+
+<Steps>
+  <Step title="Fence it as soon as its Admin Server answers">
+    ```bash
+    eu deployments fence graph-eu --namespace team-a
+    ```
+
+    Until it is fenced, it takes writes, and its Sentinels may try to turn the
+    `graph-us` primary back into one of its replicas. The fence records each
+    node's replication state before it restarts them; wait until it is running
+    again. After a planned switchover, it is fenced already.
+  </Step>
+  <Step title="Find the new primary's node">
+    ```bash
+    us operations replication graph-us --namespace team-a --output json \
+      | jq -r '.pods[] | select(.role == "primary") | .pod'
+    ```
+
+    It prints the `graph-us` primary's node, `<us-primary>` below, for
+    example `graph-us-falkordb-0`. It isn't always node 0, for example when
+    node 0 was down during the promotion. Don't use this read as the new
+    primary's state: it was taken after the fence, and usually can't be
+    compared.
+  </Step>
+  <Step title="Demote it">
+    Pass the state you saved before fencing `graph-us`:
+
+    <CodeGroup>
+
+    ```bash After a failover
+    eu deployments demote graph-eu --namespace team-a \
+      --host <us-primary>.graph-us.us.db.example.com \
+      --password-secret graph-default --new-primary-state us-at-failover.json
+    ```
+
+    ```bash After a planned switchover
+    eu deployments demote graph-eu --namespace team-a \
+      --host <us-primary>.graph-us.us.db.example.com \
+      --password-secret graph-default --new-primary-state us-before-fence.json
+    ```
+
+    </CodeGroup>
+
+    From the record its fence made, the Admin Server snapshots the node that
+    was primary then with a `datafile` backup, and builds the divergence
+    report. Only once the snapshot completed does it make `graph-eu` follow
+    `graph-us`. While it runs, `graph-eu`'s replication and topology can't
+    change, and it can't be switched over. See
+    [Demote a former primary](/enterprise/databases/follower#demote-a-former-primary)
+    for every check.
+
+    It answers `409`, changing nothing, when the record can't tell which node
+    took the writes: `graph-eu` was fenced by an earlier Admin Server, or the
+    state couldn't be read then, or a node was missing, didn't answer, or
+    answered without its replication ID or offset, or
+    two nodes were primaries, or a switchover ran after the fence recorded
+    the state and may have moved the writes.
+    [Snapshot it by hand](#snapshot-by-hand) then.
+    It also answers `409` without a ready backup repository, on ephemeral
+    storage, while a switchover runs, when a FalkorDB version change on
+    `graph-eu` is about to start (wait for it or cancel it), or when
+    `graph-eu`'s backup policy has no target, so its copy couldn't be pinned
+    to the node to snapshot. Don't change `graph-eu` while it's being
+    demoted: a FalkorDB version change is refused, or waits on the
+    maintenance queue until `graph-eu` follows. A YAML edit that changes its
+    spec is refused with `409` until then, and one that changes its
+    replication until the demotion succeeds. With TLS, it answers `422`, changing
+    nothing, when the `graph-us` certificate isn't signed by the CA in
+    `graph-eu`'s `graph-eu-tls` Secret, or when the CA Secret
+    `graph-eu` names in `caSecretRef` is missing its key or can't sign. A `graph-eu` you demote while it
+    still runs as a primary is read first: `503` when a node doesn't answer
+    or answers without its replication ID or offset. Once fenced, the
+    demotion waits for every node to answer in full, then fails at its
+    deadline, still fenced.
+    A `graph-eu` node on a replication history its primary doesn't hold, one
+    not yet synced with it, is refused with `503` when read live and `409`
+    once fenced, until it syncs. When the switchover list can't be read, the
+    demotion is refused with `503` before the fence; once fenced, it waits,
+    then fails at its deadline, still fenced.
+  </Step>
+  <Step title="Wait for it, and read the report">
+    ```bash
+    eu deployments demotion graph-eu --namespace team-a
+    ```
+
+    Repeat until the phase is `Succeeded`. It prints the snapshot's name and
+    the divergence report.
+
+    The fence records each node's state just before it fences, and a primary
+    can take writes between that read and the fence. Those writes are in the
+    snapshot either way. They are counted too, unless the fence restarted
+    the snapshot's node on a fresh history; then the report sets `atLeast`
+    to `true`, and the CLI and Admin UI show "at least N bytes":
+
+    | `Diverged` | What to do |
+    | --- | --- |
+    | `none` | Nothing was lost. The snapshot expires after its retention, 30 days unless you passed `--retention`. |
+    | `diverged` | `graph-eu`'s replication stream went `divergedBytes` past what `graph-us` received, or at least that many when `atLeast` is `true`. Those bytes include the primary's pings as well as writes, so a small count may be pings alone. Check the snapshot for writes `graph-us` lacks, and [recover them](#recover-diverged-data). |
+    | `unknown` | The report couldn't compare the two: without `--new-primary-state`, with a state read after `graph-us` was fenced, or with `atLeast` `true` and nothing diverged by the fence's read, so writes after it couldn't be measured. It never says `none` then. Compare by hand as described below. |
+
+    A demotion that fails leaves `graph-eu` fenced, with its data. Fix what
+    the record says and demote again. Before it snapshots, it waits for every
+    node that was there before the fence to restart and answer; if one
+    doesn't within 30 minutes, it fails. Bring that node back and demote
+    again, or [snapshot by hand](#snapshot-by-hand). It also fails when the
+    snapshot is stuck on a pod that can't be scheduled, or hasn't completed 6
+    hours after it was requested: see
+    [Backups](/enterprise/operations/backups) for why a backup pod stays `Pending`. A
+    snapshot left from an earlier attempt must be written to the backup
+    repository checked before the fence and keep the demotion's retention;
+    one that doesn't fails the demotion, and the record says which. And
+    it fails, before `graph-eu` follows, when the writes may have moved to a
+    node the snapshot doesn't hold: a switchover ran after its nodes' state
+    was read, or a node took writes on a replication history no node was on
+    before the fence, as when Sentinel promoted it while `graph-eu` was being
+    fenced. The record names the node. `graph-eu` stays fenced and every
+    node keeps its data: [snapshot each node by hand](#snapshot-by-hand)
+    before you demote again or follow, since the record can't tell which
+    node holds the latest writes.
+  </Step>
+  <Step title="Check it replicates">
+    Run [Check replication](#check-replication) with the roles swapped: every
+    `graph-eu` node is a replica of the `graph-us` primary, its link `up`.
+  </Step>
+</Steps>
+
+### Snapshot by hand
+
+When the demotion is refused with `409` because the record can't tell which
+node took the writes, keep every node's data yourself before `graph-eu`
+follows. Leave it fenced meanwhile: it keeps its data and takes no writes.
+
+A node that is missing or doesn't answer can't be copied this way, and it may
+hold the only copy of some writes. Keep `graph-eu` fenced until that node is
+back and copied, or until you have secured its volume, for example with a
+snapshot of its PersistentVolumeClaim through your storage provider.
+
+<Steps>
+  <Step title="Copy each node's data">
+    For each `graph-eu` node, `<pod>`, save an RDB file of its data on your
+    machine:
+
+    ```bash
+    kubectl --context eu exec -n team-a <pod> -c falkordb -- \
+      sh -c 'REDISCLI_AUTH="$REDIS_DEFAULT_PASSWORD" redis-cli --rdb -' > <pod>.rdb
+    ```
+
+    `REDISCLI_AUTH` passes the password without putting it in `redis-cli`'s
+    process arguments.
+
+    A deployment with TLS refuses plain connections: add
+    `--tls --cacert /etc/pki/tls/ca.crt` to the `redis-cli` command.
+
+    Upload the files to the bucket of a backup repository on object storage,
+    so they outlive the `eu` region and can be imported later.
+  </Step>
+  <Step title="Make it follow">
+    ```bash
+    eu deployments follow graph-eu --namespace team-a \
+      --host <us-primary>.graph-us.us.db.example.com \
+      --password-secret graph-default
+    ```
+
+    The full sync replaces its data with `graph-us`'s.
+  </Step>
+  <Step title="Recover what you need">
+    There is no divergence report, and the nodes' files may differ: each may
+    hold writes the others lack. To look for writes only `graph-eu` held,
+    create one empty deployment per file, and import each file into its own:
+
+    ```bash
+    eu rdb import graph-eu-diverged-<pod> --namespace team-a \
+      --from-repository <repository> --path <path>/<pod>.rdb
+    ```
+
+    Compare every copy with `graph-us`, then replay as in
+    [Recover diverged data](#recover-diverged-data). See
+    [Export and import RDB files](/enterprise/operations/rdb-export-import).
+  </Step>
+</Steps>
+
+## Recover diverged data
+
+The snapshot holds what `graph-eu` held when it was fenced, the writes
+`graph-us` never received included. The report gives their size in
+replication stream bytes, not which writes they were, so you find them by
+comparing data.
+
+<Steps>
+  <Step title="Find the snapshot">
+    The demotion record names it. It is also labeled in `graph-eu`'s backups:
+
+    ```bash
+    kubectl --context eu get backups.dataprotection.kubeblocks.io --namespace team-a \
+      -l falkordb.cloud/diverged=true -L falkordb.cloud/repl-id,falkordb.cloud/repl-offset
+    ```
+  </Step>
+  <Step title="Restore it to a new deployment">
+    ```bash
+    eu backups clone graph-eu --namespace team-a \
+      --newClusterName graph-eu-diverged --backupName <snapshot>
+    ```
+
+    The copy starts as an ordinary primary in `eu`; a restore doesn't copy
+    `spec.replication`. See
+    [Restore to a new deployment](/enterprise/operations/restore-new-database).
+  </Step>
+  <Step title="Compare and replay">
+    Query the copy and `graph-us` for the data your applications wrote around
+    the failover, for example with the [query console](/enterprise/operations/query-console)
+    or FalkorDB Browser. Replay the writes you need on `graph-us`, through
+    your applications or by hand.
+  </Step>
+  <Step title="Delete the copy">
+    ```bash
+    eu deployments delete graph-eu-diverged --namespace team-a
+    ```
+  </Step>
+</Steps>
+
+When the report says `unknown`, compare by hand if you saved the standby's
+state before fencing it. In `us-at-failover.json` or `us-before-fence.json`,
+take the `replId` and the highest `offset` of the `graph-us` nodes. If the
+snapshot's `falkordb.cloud/repl-id` label is the same `replId`, its
+`falkordb.cloud/repl-offset` minus that `offset` is how far `graph-eu` went
+past what the standby received. If the IDs differ, for example because the
+fence's restart started a new history on `graph-eu`, the two can't be
+compared this way. Everything `graph-eu` held is in the snapshot: compare
+the data.

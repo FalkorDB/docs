@@ -1,0 +1,337 @@
+---
+title: "Upgrade database engine version for FalkorDB deployments"
+sidebarTitle: "Upgrade FalkorDB version"
+description: "Move an existing deployment to a newer FalkorDB version, addon release, or both, and go back to an older version."
+icon: "code-branch"
+---
+
+A deployment runs the FalkorDB version it was created with, or last upgraded
+to. [Upgrading FalkorDB Enterprise](/enterprise/upgrades/enterprise) with `install.sh`
+makes newer versions available, but it doesn't change any existing
+deployment: each one stays on its version until you upgrade it as described
+here.
+
+An upgrade can change two things, separately or together:
+
+- **FalkorDB version** (`spec.version`, for example `4.22.2`): the database
+  engine the pods run. The versions on offer are the ones in your
+  installation's version catalog, listed by
+  `GET /api/system/falkordb-versions`.
+- **Addon component definition** (`spec.componentDefinition`, for example
+  `falkordb-4-1.7.13`): the FalkorDB addon release that defines how
+  KubeBlocks runs the pods. See [Upgrade the addon](/enterprise/upgrades/addon).
+
+<Warning>
+  Upgrade through the Admin UI, CLI, or API only. Don't edit
+  `serviceVersion` or `componentDef` on the KubeBlocks `Cluster` resource with
+  `kubectl`. That skips the checks below: the version catalog, the downgrade
+  check, and the matching shard and Sentinel component definitions of sharded
+  and replicated deployments.
+</Warning>
+
+## Before you start
+
+- The Admin Server takes a backup of the deployment before it changes the
+  FalkorDB version; see [The backup taken first](#the-backup-taken-first).
+  For that, the deployment must be running and the installation needs a
+  default backup repository. See [Backups](/enterprise/operations/backups).
+  A newer version can write data that older versions can't load. For example,
+  FalkorDB `4.22.0` writes graph encoding v20, which earlier releases can't
+  read. Going back is possible only in the cases under
+  [Rolling back](#rolling-back), and the backup is what you fall back on when
+  it isn't.
+- The deployment must not be in a `Failed` state. Fix it first.
+- An upgrade recreates every pod, one at a time. On a sharded deployment
+  that is one at a time within each shard, with the shards updating at the
+  same time. Settings made with raw
+  `redis-cli CONFIG SET` are lost; see
+  [Parameters & resources](/enterprise/operations/parameters#settings-made-with-config-set).
+- Check that every data node has a persistent volume:
+
+  ```bash
+  kubectl get pods -n <namespace> -l app.kubernetes.io/instance=<deployment> \
+    -o custom-columns='POD:.metadata.name,COMPONENT:.metadata.labels.apps\.kubeblocks\.io/component-name,DATA-CLAIM:.spec.volumes[?(@.name=="data")].persistentVolumeClaim.claimName'
+  ```
+
+  Every pod whose component isn't `falkordb-sent` must list a claim, including
+  every shard's replicas. Sentinel claims don't count: Sentinels get a volume
+  even when the data nodes don't. A data pod that shows `<none>` runs on
+  pod-local storage: an upgrade recreates it empty and its data is lost. That
+  is the case for any deployment created without storage (`spec.nodes.storage`
+  left out), and for sharded deployments created with the Admin UI wizard
+  before 1.0.0-beta.4, which ignored the storage settings. Move the data to a new
+  deployment with persistent volumes before anything restarts its pods: create
+  the new deployment with persistent storage, copy the graphs into it with an
+  [RDB export and import](/enterprise/operations/rdb-export-import) or a
+  [restore to a new deployment](/enterprise/operations/restore-new-database), check the
+  data, then delete the old deployment.
+
+## Upgrade a deployment
+
+<Tabs>
+  <Tab title="Admin UI">
+    1. Open **Deployments**, then the deployment.
+    2. Select **Upgrade**.
+    3. Under **Target version**, choose the FalkorDB version. Only versions
+       newer than the current one are listed, and the newest is selected.
+    4. Under **Target component definition version**, choose the addon
+       release. Only releases newer than the current one are listed, and the
+       newest is selected.
+    5. Select **Confirm Upgrade**.
+
+    The **Upgrade** button shows only when the catalog has a newer version or
+    addon release than the deployment runs, and you have permission to update
+    deployments. A field is shown only when there is something newer to move to. The
+    dialog says that a backup is taken first when the FalkorDB version
+    changes, and warns that the deployment restarts pod by pod and that brief
+    downtime may occur. A notice then says the backup is being taken; follow
+    it on the **Maintenance** tab. To change the version without the backup,
+    check **Skip the backup** before you confirm.
+  </Tab>
+  <Tab title="CLI">
+    ```bash
+    falkordb-admin deployments upgrade <name> \
+      --namespace <namespace> \
+      --version 4.22.2 \
+      --component-definition falkordb-4-1.7.13
+    ```
+
+    Pass either flag alone to change only that. Add `--dry-run` to see the
+    change without making it. With `--version`, the command reports that a
+    backup is being taken first, and the operation that waits for it. Add
+    `--skip-backup` to change the version without one.
+  </Tab>
+  <Tab title="API">
+    Read the deployment's `metadata.generation`, then patch it:
+
+    ```bash
+    curl -s -b cookies.txt \
+      "http://localhost:3000/api/clusters/<name>?namespace=<namespace>&schemaVersion=1" |
+      jq '.metadata.generation'
+
+    curl -s -b cookies.txt -X PATCH \
+      "http://localhost:3000/api/clusters/<name>?namespace=<namespace>" \
+      -H 'Content-Type: application/merge-patch+json' \
+      -H 'If-Match: "<metadata.generation>"' \
+      -d '{ "schemaVersion": 1, "spec": { "version": "4.22.2", "componentDefinition": "falkordb-4-1.7.13" } }'
+    ```
+
+    Send either field alone to change only that. `componentDefinition` takes
+    the data nodes' name (`falkordb-4-…`) for every topology; the Admin Server
+    sets the shard (`falkordb-cluster-4-…`) and Sentinel (`falkordb-sent-4-…`)
+    definitions to match. See [Deployments API](/enterprise/api-reference/deployments).
+
+    A request that changes `version` is answered with `202` and a `queued`
+    entry: the version changes once the backup completes. Add
+    `skipBackup=true` to change it without a backup; the answer is then `200`.
+
+    `POST /api/clusters/<name>/upgrade` was removed in 1.0. Use the `PATCH`
+    above.
+  </Tab>
+</Tabs>
+
+The Admin Server refuses an upgrade when:
+
+- the version or component definition isn't in the installation's catalog;
+- the deployment is in a `Failed` state;
+- the version is older than the one the deployment runs, prereleases included
+  (`4.22.0-rc1` is older than `4.22.0`), unless you allow the downgrade;
+- it can't tell which version the deployment runs, because then it can't rule
+  out a downgrade, unless you allow one.
+
+See [Rolling back](#rolling-back) for how to allow a downgrade, and when it
+is safe.
+
+The request fails with `400` or `422` and says why. An unknown deployment
+returns `404`.
+
+### The backup taken first
+
+A change of the FalkorDB version, up or down, doesn't start at once. The
+Admin Server first takes a full (`datafile`) backup of the deployment, named
+`<deployment>-pre-<operation id>-<suffix>`, and changes the version once the
+backup completes. The backup is listed with the deployment's other backups
+and is kept for 7 days. A change of the addon component definition alone
+takes no backup.
+
+1. The request is answered with `202` and a `queued` entry with
+   `backupFirst: true`. The deployment's **Maintenance** tab lists the
+   operation as **Backing up**, with the backup's name.
+2. When the backup completes, the version change starts, and the audit log
+   records which backup was taken for it.
+3. If the backup fails, or can't be started, the version is not changed. The
+   operation stays on the **Maintenance** tab marked **failed**, with the
+   reason. Fix the cause and select **Run again**, which takes a new backup,
+   or cancel it. A backup whose pod can't be scheduled for 5 minutes counts
+   as failed. The usual cause is a default backup repository on a
+   `ReadWriteOnce` volume that sits on another node than the database; see
+   [Backups](/enterprise/operations/backups).
+
+Outside the deployment's [maintenance window](/enterprise/operations/maintenance-windows),
+the change waits for the window as before, and the backup is taken when the
+window opens, so it holds the data as it was just before the change. If that
+backup outlasts the window, a new one is taken in the next window.
+
+The Admin Server refuses the change with `409` when it can't take the
+backup: the deployment isn't running, or no default backup repository is
+configured. It also refuses a second version change while one is still
+listed on the **Maintenance** tab, with or without `skipBackup=true`. That
+covers one that waits for its backup or for the maintenance window, and one
+that failed. Wait for the first or run it again, or cancel it there.
+
+To change the version without a backup, check **Skip the backup** in the
+Admin UI's upgrade or downgrade dialog, add `skipBackup=true` to the request,
+or add `--skip-backup` to `falkordb-admin deployments upgrade`. The change
+then starts at once, as it did before 1.1, and the audit log records that no
+backup was taken. Skip it only when you already have a backup you can restore.
+
+## Validate
+
+The version changes once the backup taken first completes. The deployment
+then returns to `Running` once every pod runs the new version.
+
+```bash
+curl -s -b cookies.txt \
+  "http://localhost:3000/api/clusters/<name>?namespace=<namespace>&schemaVersion=1" |
+  jq '{version: .spec.version, componentDefinition: .spec.componentDefinition, state: .status.state}'
+
+kubectl get components.apps.kubeblocks.io -n <namespace> \
+  -l app.kubernetes.io/instance=<name> \
+  -o custom-columns=NAME:.metadata.name,VERSION:.spec.serviceVersion,DEFINITION:.spec.compDef,PHASE:.status.phase
+```
+
+Confirm what each pod actually runs. `MODULE LIST` reports the graph module's
+version as one number: `42202` is `4.22.2`.
+
+```bash
+kubectl exec -n <namespace> <pod> -c falkordb -- sh -c \
+  'redis-cli -a "$REDIS_DEFAULT_PASSWORD" --no-auth-warning MODULE LIST'
+```
+
+For a sharded deployment, use the `falkordb-cluster` container name instead
+of `falkordb`. A TLS-enabled deployment refuses plain connections, so add
+`--tls --cacert /etc/pki/tls/ca.crt` to the `redis-cli` command. Then check your data and,
+in the Admin UI, the deployment's **Pods**, **Operations**, and **Events**.
+
+## Rolling back
+
+There are three ways back to an older FalkorDB version. Which one you can use
+depends on whether the older version can read the data the newer one wrote.
+
+| Way back | Use it when | Writes made since the upgrade |
+| --- | --- | --- |
+| [Downgrade in place](#downgrade-in-place) | The older version reads the newer one's graph encoding. | Kept |
+| [Copy the data to a deployment on the older version](#copy-the-data-to-an-older-version) | The same, and you want the upgraded deployment left untouched until the copy is checked. | Kept |
+| [Restore a backup](#restore-a-backup) taken before the upgrade | The older version can't read the newer one's data. | Lost |
+
+### What an older version can read
+
+FalkorDB stores each graph in a versioned encoding. A version reads its own
+encoding and older ones, never a newer one. Pods of a version that finds a
+newer encoding on their volume fail to start.
+
+| FalkorDB version | Graph encoding it writes |
+| --- | --- |
+| `4.22.0`, `4.22.2`, `4.22.6`, `4.24.1` | v20 |
+| `4.20.1`, `4.20.4` | older than v20 |
+
+So `4.24.1` can go back to `4.22.6`, `4.22.2` or `4.22.0`, and no `4.22` or
+`4.24` version can go back to `4.20`. Patch releases usually keep the encoding, but that is not a
+guarantee: check the release notes of the version you upgraded to.
+
+Before each release, CI upgrades a deployment with data from the
+second-newest FalkorDB version in the catalog to the newest, then downgrades
+it back, and checks that the data written on both versions is still there.
+That one pair is the tested path. Any other downgrade is untested, even
+between versions with the same encoding.
+
+### Downgrade in place
+
+The Admin Server refuses an older version by default. You can always override
+that, for any pair of versions. The override skips the check; it doesn't make
+the data readable.
+
+<Warning>
+  If the older version can't read the data, its pods fail to start, and the
+  [backup taken first](#the-backup-taken-first) is the way to recover. Don't
+  skip that backup for a downgrade unless you have another one you can
+  restore. On a deployment without persistent volumes, every pod starts empty.
+</Warning>
+
+<Tabs>
+  <Tab title="Admin UI">
+    1. Open **Deployments**, then the deployment.
+    2. Select **Actions**, then **Downgrade version**.
+    3. Under **Target version**, choose the FalkorDB version. Only versions
+       older than the current one are listed, and the closest is selected.
+    4. Read the warning, then check **I understand that the older version may
+       not load this data, and that I would then restore the backup**.
+    5. Select **Confirm Downgrade**.
+
+    A backup is taken first, and the downgrade starts once it completes. If
+    you check **Skip the backup**, no backup is taken, and the box in step 4
+    reads **I understand that the older version may not load this data, and
+    that no backup is taken to restore it from**.
+
+    **Downgrade version** shows only when the catalog has a version older
+    than the deployment runs, and you have permission to update deployments.
+  </Tab>
+  <Tab title="CLI">
+    ```bash
+    falkordb-admin deployments upgrade <name> \
+      --namespace <namespace> \
+      --version 4.22.2 \
+      --allow-downgrade
+    ```
+
+    The command prints a warning and sends the change. A backup is taken
+    first, and the downgrade starts once it completes. Add `--dry-run` to see
+    the change without making it.
+  </Tab>
+  <Tab title="API">
+    Add `allowDowngrade=true` to the `PATCH` or `PUT`:
+
+    ```bash
+    curl -s -b cookies.txt -X PATCH \
+      "http://localhost:3000/api/clusters/<name>?namespace=<namespace>&allowDowngrade=true" \
+      -H 'Content-Type: application/merge-patch+json' \
+      -H 'If-Match: "<metadata.generation>"' \
+      -d '{ "schemaVersion": 1, "spec": { "version": "4.22.2" } }'
+    ```
+
+    The answer is `202`: a backup is taken first, and the downgrade starts
+    once it completes.
+  </Tab>
+</Tabs>
+
+A downgrade restarts the pods like an upgrade does (one at a time, within
+each shard on a sharded deployment), and waits for
+the [maintenance window](/enterprise/operations/maintenance-windows) in the same way.
+The audit log records it as a downgrade. Afterwards, [validate](#validate) the
+deployment as you would after an upgrade. `allowDowngrade` has no effect on a
+request that doesn't move to an older version, and the version must still be
+in the catalog.
+
+If the pods don't start, the deployment ends up `Failed`, and a deployment in
+that state takes no further version change. Recover by
+[restoring the backup](#restore-a-backup) that was taken before the
+downgrade.
+
+### Copy the data to an older version
+
+Instead of downgrading in place, you can copy the graphs into a new deployment
+that runs the older version. The upgraded deployment keeps running until you
+have checked the copy, so a copy that fails costs nothing. See
+[Move data to an older FalkorDB version](/enterprise/operations/rdb-export-import#move-data-to-an-older-falkordb-version).
+
+The same limit applies: the older version must read the newer one's graph
+encoding.
+
+### Restore a backup
+
+When the older version can't read the newer one's data, restore a backup taken
+before the upgrade into a new deployment on the older version. The
+[backup taken first](#the-backup-taken-first) is one, for 7 days after the
+upgrade. See
+[Restore to a new deployment](/enterprise/operations/restore-new-database). Everything
+written after that backup is lost.
