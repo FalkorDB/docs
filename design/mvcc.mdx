@@ -1,0 +1,78 @@
+---
+title: "Multi-Version Concurrency Control (MVCC)"
+sidebarTitle: "MVCC"
+description: "How FalkorDB lets reads and writes run at the same time without seeing each other's partial changes."
+---
+
+FalkorDB 6.4 and later use Multi-Version Concurrency Control (MVCC): reads and writes on the same graph run at the same time, and neither waits for the other.
+
+For the atomicity of a single query, see [Atomicity and Concurrency Control](/design/concurrency).
+
+## How it works
+
+A read uses the graph's current version from the moment it starts until it ends. Every clause of the query sees that same version, even if writes are applied while it runs.
+
+A write builds its changes in a private copy of the graph, which shares every unchanged part with the current version. When the write is done, its copy becomes the graph's current version in a single step. Queries that start after that see the change. Reads that were already running finish on the version they started with.
+
+A write that fails or times out is discarded, so it never leaves partial changes behind.
+
+## Writes to the same graph
+
+Writes to a single graph are applied one at a time. Writes to different graphs run in parallel.
+
+Writes sent with `GRAPH.QUERY` wait in a per-graph queue. Writes inside `MULTI`/`EXEC`, Lua scripts and `GRAPH.BULK` loads skip that queue. When one of those is applied while a queued write is still being built, the queued write is executed again on the new version. This way, neither write overwrites the changes the other made.
+
+After three discarded executions, or one that took 10 ms or longer, the next execution locks the graph, so the write always completes. All executions share the timeout of the query.
+
+The client gets one reply, and the write is replicated once. A user-defined function or a non-deterministic function such as `rand()` in a write query can be evaluated once per execution.
+
+## When a write locks the graph
+
+Some operations still lock the graph. They wait for running reads to finish, and new reads wait for them:
+
+- **Any write on a graph that has a Fulltext or Vector index.** These indexes are not versioned with the graph, so a single Fulltext or Vector index, on any label or relationship type, makes every write on that graph lock it.
+- `CREATE INDEX`, `DROP INDEX`, and creating or dropping a constraint. A Range index is then built in the background (see [Range Index](/cypher/indexing/range-index#building-an-index-in-the-background)).
+- `GRAPH.DELETE`, `GRAPH.COPY`, `RESTORE`, and loading an RDB file.
+
+## Guarantees
+
+- A query never sees part of another query's changes.
+- A read sees a single version of the graph for its whole run.
+- Writes to a graph are applied in a single order, and no write overwrites the changes of another.
+- Within one write query, later clauses see the changes made by earlier ones.
+
+These guarantees cover one query. To make several queries atomic together, use `MULTI`/`EXEC`. Reads on a replica can be behind the primary.
+
+## Memory
+
+A version stays in memory while a read is still using it. Versions share everything they have in common, so the extra memory is the part of the graph that changed while the read ran. It is released when the read ends. To limit how long a read can keep a version, set [`TIMEOUT_MAX`](/getting-started/configuration#timeout_max).
+
+## Monitoring
+
+[`GRAPH.DEBUG MVCC_STATS`](/commands/graph.debug) counts how writes ran: beside reads, locking the graph, or executed again.
+
+## Example: a write during a long read
+
+On a graph of 2 million nodes, a `CREATE` was sent while a read of about one second was running:
+
+| Graph | Time for the `CREATE` to return |
+| :--- | :--- |
+| No Fulltext or Vector index | 2 ms |
+| One Vector index, on another label | 796 ms (waited for the read to finish) |
+
+## Frequently Asked Questions
+
+<AccordionGroup>
+  <Accordion title="Can a read see half of a write?">
+    No. A read sees a single version of the graph from start to end.
+  </Accordion>
+  <Accordion title="Do reads and writes wait for each other?">
+    No, unless the write is one of those listed in [When a write locks the graph](#when-a-write-locks-the-graph).
+  </Accordion>
+  <Accordion title="Do writes to the same graph run in parallel?">
+    No. Writes to a single graph are applied one at a time. Writes to different graphs run in parallel.
+  </Accordion>
+  <Accordion title="Do I need to change my application?">
+    No. Queries, commands and results are unchanged.
+  </Accordion>
+</AccordionGroup>

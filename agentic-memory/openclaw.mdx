@@ -1,0 +1,95 @@
+---
+title: "OpenClaw: Persistent Graph Memory with Graphiti and FalkorDB"
+sidebarTitle: "OpenClaw"
+description: "Connect OpenClaw to Graphiti over MCP to save project updates and search changing relationships in a FalkorDB knowledge graph."
+---
+
+Connect OpenClaw to [Graphiti](/agentic-memory/graphiti) to save facts across conversations and query how
+they change over time. For example, the agent can record a change in project ownership and later look up who took
+over and who managed the project before.
+
+Graphiti runs as a [Model Context Protocol (MCP) server](/agentic-memory/graphiti-mcp-server) backed by
+FalkorDB. It adds tools for saving and searching facts without replacing OpenClaw's built-in memory.
+The agent must call those tools: connecting Graphiti does not automatically save every turn or search
+the graph before every reply.
+
+<Warning>
+The [Graphiti MCP server](https://github.com/getzep/graphiti/tree/main/mcp_server) is an experimental reference
+implementation without authentication or authorization. Use it only for local testing with trusted clients
+and non-sensitive data. Group IDs organize data; they do not restrict who can read or change it.
+</Warning>
+
+## Prerequisites
+
+- [OpenClaw](https://docs.openclaw.ai/install) installed and configured, with access to its CLI and an agent.
+- [Docker](https://docs.docker.com/get-docker/) on the machine running the OpenClaw gateway.
+- An OpenAI API key so Graphiti can extract facts and generate embeddings.
+
+## Start Graphiti with FalkorDB
+
+Set and export `OPENAI_API_KEY` in the shell where you run Docker, using your secret manager. The combined
+image runs Graphiti and FalkorDB in one container. It publishes only the MCP port on `127.0.0.1` and stores
+graph data in a named volume.
+
+```bash
+docker run -d --name openclaw-graphiti \
+  -p 127.0.0.1:8000:8000 \
+  -e OPENAI_API_KEY \
+  -e BROWSER=0 \
+  -v openclaw_graphiti_data:/var/lib/falkordb/data \
+  zepai/knowledge-graph-mcp:1.1.5
+```
+
+Once the server starts, check its health:
+
+```bash
+curl -fsS http://127.0.0.1:8000/health
+```
+
+## Connect OpenClaw
+
+Register the server with [OpenClaw's MCP client](https://docs.openclaw.ai/tools/mcp). The filter exposes
+only the two tools used in this guide, not administrative tools such as `clear_graph`. Leave
+`plugins.slots.memory` unchanged.
+
+```bash
+openclaw mcp add graphiti \
+  --url http://127.0.0.1:8000/mcp/ \
+  --transport streamable-http \
+  --include 'add_memory,search_memory_facts'
+openclaw mcp doctor graphiti --probe
+```
+
+Check that the probe succeeds. If the gateway runs in a container, `127.0.0.1` refers to that
+container. Put both containers on a private Docker network and use `http://openclaw-graphiti:8000/mcp/`
+as the server URL instead.
+
+## Save and Search a Fact
+
+Ask your OpenClaw agent:
+
+> Use Graphiti's `add_memory` tool with `group_id` set to `openclaw_demo`, `name` set to `Project update`,
+> and `episode_body` set to "On June 1, 2026, Mira took over Project Cedar from Sam."
+
+Graphiti processes episodes asynchronously. Once processing finishes, start a new conversation and ask:
+
+> Use Graphiti's `search_memory_facts` tool with `group_ids` set to `["openclaw_demo"]` and the query
+> "Who took over Project Cedar?"
+
+Check the tool result for a fact linking Mira to Project Cedar. An answer from chat history alone does not
+confirm that Graphiti stored the episode. Use the same group on the write (`group_id`) and read (`group_ids`).
+
+## Troubleshooting
+
+- **Cannot connect:** Check `docker logs openclaw-graphiti`, the health endpoint, and the `/mcp/` URL from
+  the gateway's network. Run `openclaw mcp doctor graphiti --probe` again.
+- **Tools missing:** Run `openclaw mcp probe graphiti --json` to check the server's tool names. Check the MCP
+  filter and your agent's tool policy. Registering a server does not override that policy.
+- **Search returns no facts:** Give the episode time to process and check that the group IDs match. If the
+  result is still empty, look for extraction or embedding errors in the server logs. Set `OPENAI_API_KEY`
+  in the Graphiti container; configuring it only in OpenClaw is not enough.
+
+## Next Steps
+
+- See the [Graphiti MCP server guide](/agentic-memory/graphiti-mcp-server) for more configuration options.
+- Learn how [Graphiti](/agentic-memory/graphiti) tracks changing relationships over time.
