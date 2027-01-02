@@ -1,0 +1,170 @@
+---
+title: "Deploy high-availability FalkorDB with Redis Sentinel on Kubernetes"
+sidebarTitle: "Sentinel"
+description: "Create a replicated FalkorDB deployment with Redis Sentinel high availability."
+icon: "shield"
+---
+
+## When to use this
+
+Use Sentinel when the deployment should support failover from one FalkorDB replica to another.
+
+The Admin UI maps this flow to:
+
+- `spec.topology: replication`
+- `spec.replicas` from the FalkorDB replica count
+- `spec.sentinel.enabled: true`
+- `spec.sentinel.replicas` from the Sentinel node count
+
+## Create from Admin UI
+
+1. Open **Deployments** > **Create Deployment**.
+2. Choose **Standalone**.
+3. Choose **QA** or **Prod** to start from a Sentinel-enabled template, or choose **Full Setup** and enable Sentinel manually.
+4. In **FalkorDB**, set the FalkorDB replica count. Prod requires at least `2`.
+5. In **Sentinel**, enable Sentinel and set an odd number of Sentinel replicas. The UI defaults to `3`.
+6. Configure Sentinel CPU, memory, storage, and optional node affinity.
+7. Optionally add a Sentinel service in **Networking**, or set an external domain for stable per-pod DNS names outside the cluster — see [Networking](/enterprise/databases/networking).
+8. Complete auth, TLS, backup, parameters, and review.
+
+## Template defaults
+
+| Template | FalkorDB replicas | Sentinel | Sentinel replicas | Backup | Writes without a replica |
+| --- | --- | --- | --- | --- | --- |
+| Dev | `1` | disabled | n/a | disabled | n/a |
+| QA | `2` | enabled | `3` | disabled | accepted |
+| Prod | at least `2` | required | odd, at least `3` | enabled | refused |
+
+Replication is asynchronous. When a primary restarts before Sentinel fails it
+over, it accepts writes, and the failover that follows discards them even
+though clients were told they succeeded. The Prod template prevents that by
+setting two parameters:
+
+- `min-replicas-to-write 1`
+- `min-replicas-max-lag 10`
+
+With them, the primary refuses writes with a `NOREPLICAS` error while no
+replica has acknowledged replication in the last 10 seconds. A restarted
+primary then refuses writes until a replica reconnects to it, instead of
+accepting writes a failover could discard, and your client can retry the
+refused writes. Replication is still asynchronous: a primary that fails right
+after acknowledging a write can lose it before a replica receives it. The
+settings narrow that window; they don't close it. They are applied once the
+new deployment is running, so for its first minutes the primary accepts
+writes without them. The cost is
+availability: writes pause while the only replica is down or catching up,
+10 to 70 seconds when a pod is replaced in our tests. Change them on the
+deployment's **Parameters** tab, and set `min-replicas-to-write` to `0` to turn
+the check off. See [Limit write loss](/enterprise/databases/write-loss) for what values
+are accepted, and for `WAIT`, which makes a client wait until a replica has its
+write.
+
+## Switchover
+
+On the **Pods** tab, **Switchover** on a replica makes it the primary. The Admin
+Server submits a KubeBlocks `Switchover` operation. The CLI does the same:
+
+```bash
+falkordb-admin operations switchover <deployment> --namespace <namespace> --instanceName <primary-pod> --candidateName <replica-pod>
+```
+
+A switchover that completes while writes are paused loses no acknowledged
+write. Most do; the one exception, the pause ending before the old primary is
+demoted (because Sentinel switched late, or the demotion was slow), is described
+below, and the outcome reports it (`pauseExpired`). The addon:
+
+1. pauses writes on the primary (`CLIENT PAUSE ... WRITE`); reads go on;
+2. waits until the replica, and every other replica it can reach, has applied
+   everything the primary has (its `master_repl_offset`);
+3. asks Sentinel to promote the replica;
+4. makes the old primary a replica of the new one, which copies only what it
+   lacks (a partial sync);
+5. lets writes through again. Clients still writing to the old primary then get
+   `READONLY` until they reconnect to the new one.
+
+Writes were paused for 1.3 seconds in our tests, and are never paused longer
+than Sentinel's `down-after-milliseconds` (30 seconds by default). Counting the
+time to reconnect to the new primary, clients went 3 to 4 seconds without a
+write acknowledged. Writes wait during the pause
+rather than fail, unless a client's own timeout is shorter. If the replicas
+haven't caught up within that time, the switchover lets writes through again and fails
+without promoting anything, so you can retry it. A longer pause would make
+Sentinel treat the primary as down, so the maximum is Sentinel's own setting,
+not a separate one.
+
+If the pause ends before the old primary is demoted, because Sentinel switched
+late or the demotion itself was slow, the old primary takes writes again until
+it's demoted, and those writes may be lost.
+The outcome of the switchover says so (`pauseExpired`).
+
+### Switchover outcome
+
+Once the operation has finished, the **Operations** tab shows how it went under
+the switchover:
+
+<Frame caption="Four switchovers on the Operations tab: lossless, one whose pause ran out, one that stopped because the replicas didn't catch up, and one with no recorded outcome.">
+  <img src="/enterprise/images/switchover-outcome/operations-tab.png" alt="The Operations tab listing four switchovers. Under each Switchover type: the old and new primary, how long writes were paused, the handover offset, and either no write lost, a warning that the pause ran out before the old primary was demoted, or the reason the switchover failed" />
+</Frame>
+
+`GET /api/clusters/<deployment>/ops/<operation>` (or
+`falkordb-admin operations get <deployment> <operation> --namespace <namespace>`)
+returns it as `switchoverOutcome`:
+
+```json
+{
+  "recorded": true,
+  "result": "succeeded",
+  "oldPrimary": "db-falkordb-0",
+  "newPrimary": "db-falkordb-1",
+  "writePauseMs": 840,
+  "writePauseLimitMs": 30000,
+  "pauseExpired": false,
+  "handoverOffset": 184211,
+  "newPrimarySecondReplOffset": 184212,
+  "lossless": true
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `writePauseMs` | How long writes were paused, in milliseconds. |
+| `writePauseLimitMs` | The most they could be: Sentinel's `down-after-milliseconds`. |
+| `handoverOffset` | The old primary's replication offset, which every replica had reached while writes were paused. |
+| `newPrimarySecondReplOffset` | Where the new primary's own history starts: at least `handoverOffset + 1` when it had everything the replicas had. It can be a few bytes more, as the old primary still sends replication pings while writes are paused. |
+| `pauseExpired` | `true` when the failover went ahead but the pause ended before the old primary was demoted. |
+| `lossless` | `true` when the switchover succeeded, the pause held, and both offsets were read and agree. `false` when that can't be confirmed. |
+| `reason` | Why a failed switchover stopped: `replicas-not-caught-up`, `sentinel-did-not-switch`, `old-primary-not-demoted`, `candidate-not-promoted` (another replica is the primary) `candidate-unconfirmed` (no pod could be confirmed as the primary afterwards) or `interrupted` (the run was stopped before it finished, as when a pod shutting down runs out of time to hand over; writes stay paused until the pause ends). A failed switchover still names `newPrimary` once Sentinel switched. |
+
+The addon writes the outcome to the log of the old primary's `kbagent`
+container, where KubeBlocks runs the switchover, and the Admin Server keeps it
+on the operation, so it's still there after the pod restarts. It needs
+FalkorDB addon 1.8.8 or later; with an earlier one, or once the old
+primary's log has rotated before the outcome was read, `recorded` is `false`.
+It's also `false` when the only outcome in the log disagrees with how the
+operation ended: an earlier run of a retried switchover wrote it, and the run
+that decided the result wrote none. And it's `false` for a switchover that was
+cancelled or aborted: no run decided how it ended, so the outcome in the log
+can't be told to be its last run's.
+
+## Check replication
+
+`GET /api/clusters/<deployment>/replication` (or the CLI command below) shows
+each pod's role, replication ID and offset, how far behind each replica is in
+bytes and seconds, and, with Sentinel, which primary each Sentinel points at and
+whether enough Sentinels are reachable to fail over (`SENTINEL CKQUORUM`). A
+short read-only Job in the deployment's namespace reads it, so a read takes a
+few seconds.
+
+```bash
+falkordb-admin operations replication <deployment> --namespace <namespace> --output json
+```
+
+## Validate
+
+```bash
+kubectl get clusters.apps.kubeblocks.io -n <namespace>
+kubectl get pods -n <namespace>
+kubectl get opsrequests.operations.kubeblocks.io -n <namespace>
+```
+
+In the Admin UI, verify **Pods**, **Operations**, **Logs**, and **Metrics**.

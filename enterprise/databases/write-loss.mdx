@@ -1,0 +1,180 @@
+---
+title: "Limit write loss with min-replicas-to-write and WAIT"
+sidebarTitle: "Limit write loss"
+description: "Make a FalkorDB primary refuse writes when its replicas stop acknowledging, and wait for replicas to acknowledge writes you can't lose."
+icon: "scale-balanced"
+---
+
+Replication from a primary to its replicas is asynchronous. The primary
+answers a write before any replica has it, so when the primary fails, a
+failover or promotion can lose the writes the new primary never received. Two
+tools limit that loss:
+
+- **`min-replicas-to-write` and `min-replicas-max-lag`**: the primary refuses
+  writes while too few replicas are connected and acknowledging. This guards
+  against a primary that takes writes while cut off from its replicas, for
+  every client. It isn't a hard limit on how much can be lost.
+- **`WAIT`**: a client waits until replicas have acknowledged its own writes.
+  Use it for the writes you can't afford to lose.
+
+Neither makes replication synchronous. A write acknowledged just before the
+primary fails can still be lost.
+
+## Refuse writes while replicas stop acknowledging
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `min-replicas-to-write` | `0` | How many replicas must have acknowledged recently for the primary to take a write. `0` turns the check off. |
+| `min-replicas-max-lag` | `10` | Seconds since a replica's last acknowledgment for it to still count. `0` turns the check off. |
+
+A connected replica acknowledges replication every second. While fewer than
+`min-replicas-to-write` replicas have acknowledged within the last
+`min-replicas-max-lag` seconds, the primary refuses writes with a `NOREPLICAS`
+error, and your client can retry them. Reads still work. Once enough replicas
+reconnect, writes are taken again without a restart.
+
+With `min-replicas-to-write 1` and `min-replicas-max-lag 10`, a primary cut off
+from its replicas stops taking writes within about 10 seconds, instead of
+taking writes for as long as it is isolated, which a failover would then
+discard. A primary that restarts before Sentinel fails it over takes no writes
+until a replica reconnects. The [Prod template](/enterprise/databases/sentinel#template-defaults)
+sets these two values on a deployment with Sentinel.
+
+<Warning>
+  This is a guard against disconnection, not a bound on how many writes a
+  failover can lose. Redis counts how recently a replica acknowledged, not how
+  far behind it is: a replica that still acknowledges every second can trail
+  the primary by much more than `min-replicas-max-lag` seconds of writes, for
+  example over a slow link or while it works through a large backlog. A
+  failover to it loses everything it hadn't received. Use [`WAIT`](#wait-for-replicas-to-acknowledge-a-write)
+  for writes you can't lose.
+</Warning>
+
+The cost is availability: writes pause whenever fewer replicas than required
+are keeping up, including while a replica restarts, is replaced or copies the
+whole data set again. Leave at least one replica of slack where you can.
+With 3 nodes (2 replicas), `min-replicas-to-write 1` keeps taking writes while one replica
+restarts, while `2` pauses them.
+
+### Set them
+
+Both are applied to the running pods without a restart.
+
+- **Admin UI**: the deployment's **Parameters** tab always lists both under
+  **Redis Parameters**, with their default when `redis.conf` doesn't set them.
+  Enter a value and select **Save Redis**.
+- **API**: `PATCH /api/clusters/{name}` with
+  `{"schemaVersion": 1, "spec": {"config": {"server": {"min-replicas-to-write": "1", "min-replicas-max-lag": "10"}}}}`.
+  See [Deployments API](/enterprise/api-reference/deployments).
+- **CLI**:
+
+  ```bash
+  falkordb-admin operations reconfigure <deployment> --namespace <namespace> --parameter min-replicas-to-write=1 --parameter min-replicas-max-lag=10
+  ```
+
+### What the Admin Server accepts
+
+| Request | Result |
+| --- | --- |
+| A whole number, `0` or more | Accepted. |
+| A negative number, a fraction or any other text | Refused (`422`). |
+| An empty value | Refused: set `0` to turn the check off. |
+| `min-replicas-to-write` above the replicas each primary has | Refused: the primary would refuse every write. |
+| `min-slaves-to-write`, `min-slaves-max-lag` | Refused: use the `min-replicas-*` names. The addon applies only those without restarting the pods. A deployment whose `redis.conf` already has an alias must set it to the same value as its `min-replicas-*` name, in the same change, so neither overrides the other; that restarts the pods. Changing the `min-replicas-*` name alone is refused, and so is any change to it while `redis.conf` can't be read to check for an alias (`503`: try it again). The **Parameters** tab does this for you. |
+| Either setting aimed at Sentinel (`componentName: falkordb-sent`) | Refused: they're settings of the data nodes. |
+
+The replicas each primary has are the deployment's own nodes minus the
+primary:
+
+| Topology | Most `min-replicas-to-write` accepts |
+| --- | --- |
+| Standalone | `0`: there is no replica, so any other value would refuse every write. |
+| Replicated, or Sentinel, with `replicas` nodes | `replicas - 1` |
+| Sharded, with `replicasPerShard` nodes per shard | `replicasPerShard - 1`. Each shard's primary counts its own replicas. |
+
+### Scaling in
+
+A scale-in that leaves each primary fewer replicas than the
+`min-replicas-to-write` in its `redis.conf` is refused with `422`, since the
+primary would then refuse every write. Lower `min-replicas-to-write` in the
+same request:
+
+```json
+{"schemaVersion": 1, "spec": {"topology": {"replicas": 2}, "config": {"server": {"min-replicas-to-write": "1"}}}}
+```
+
+The check reads the value from the deployment's `redis.conf`, and from
+settings still on their way there: a Reconfiguring operation that is still
+running, settings a new deployment applies once it runs, or a change queued for
+the maintenance window. A scale-in it can't check, because one of these can't be
+read, is refused with `503`: try it again.
+
+A reconfigure and a scale-in sent at the same time can't both pass: the
+reconfigure records the value it is about to set on the deployment, checked
+against its replica count at that moment, and a scale-in is refused while
+that value wouldn't fit, until the reconfigure finishes, however long it waits
+behind other operations (or for 10 minutes if its operation was never
+submitted or is gone). One of the two gets `409` or `422`, and the other goes
+ahead.
+
+### Followers and fenced deployments
+
+A [follower or fenced deployment](/enterprise/databases/follower) accepts both settings.
+Its nodes are all read-only replicas, so they have no effect there until the
+deployment is promoted. They then apply to the new primary. That's usually what
+you want for a standby: it starts bounding write loss as soon as it takes
+writes.
+
+A follower's nodes replicate straight from the source primary in the other
+cluster, so the source counts them as replicas too. They can then keep its
+writes going while its own replicas are down. The Admin Server only lets
+`min-replicas-to-write` require the deployment's own replicas: requiring more
+would make every write depend on the link to the other region, so the primary
+would stop taking writes whenever that region is unreachable, which is the
+outage the standby is there for.
+
+## Wait for replicas to acknowledge a write
+
+`WAIT numreplicas timeout` blocks the client until at least `numreplicas`
+replicas have acknowledged every write made earlier on the same connection, or
+until `timeout` milliseconds pass (`0` waits forever). It returns how many
+replicas acknowledged. Send it right after a write you can't lose:
+
+```text
+GRAPH.QUERY orders "CREATE (:Order {id: 42})"
+WAIT 1 1000
+```
+
+- A reply of `n` means `n` replicas have the write. A failover keeps it only if
+  the replica that is promoted is one of them. Sentinel ranks replicas by
+  `replica-priority`, then by how much they have replicated, so it usually picks
+  one that has the write, but it doesn't wait for one. To be sure that any replica
+  Sentinel could promote has the write, wait for all of them: `WAIT N`, where `N`
+  is how many replicas each primary has. That makes every write wait for the
+  slowest replica, and time out while one is down.
+- A reply of `0` means no replica acknowledged it in time. The write is **not**
+  undone: it stays on the primary and may still reach the replicas. Treat it as
+  not yet safe, for example by retrying an idempotent write or by checking it
+  later.
+
+`WAIT` only covers writes made on its own connection. Run it on the same
+connection as the write, which a connection pool may not do by default. On a
+sharded deployment it waits for the replicas of the shard the connection is
+talking to.
+
+### What WAIT can't do
+
+`WAIT` counts replicas, not places. It can't require an acknowledgment from a
+replica in a **specific** region or Kubernetes cluster: any replica's
+acknowledgment counts, and the replicas in the primary's own cluster usually
+answer first.
+
+Across clusters you can only get an approximation. When the primary has `N`
+replicas of its own, `WAIT N+1` needs more acknowledgments than its own
+replicas can give, so at least one comes from a follower outside its cluster.
+While a local replica is down, it needs two from outside, and times out when
+the follower doesn't have that many nodes. With followers in more than one
+other region, it still can't say which region acknowledged.
+
+`WAIT` also doesn't make a write durable on disk: a replica acknowledges a write
+once it has it in memory.

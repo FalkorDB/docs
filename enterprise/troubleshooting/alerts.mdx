@@ -1,0 +1,240 @@
+---
+title: "Respond to FalkorDB alerts"
+sidebarTitle: "Respond to alerts"
+description: "What each FalkorDB Enterprise alert means, and how to resolve it."
+icon: "bell"
+---
+
+Each alert from the Helm chart links to its section here in its `runbook_url` annotation. For how to turn the alerts on, tune them and route them, see [Monitoring](/enterprise/operations/monitoring).
+
+The `namespace` and `database` labels of an alert name the deployment. `<release-namespace>` is the namespace FalkorDB Enterprise is installed in.
+
+## FalkorDBAdminServerDown
+
+The Admin Server has no available pod. Databases keep serving, but you can't manage them, and scheduled work that the Admin Server runs stops.
+
+```bash
+kubectl get pods -n <release-namespace> -l app.kubernetes.io/component=admin-server
+kubectl describe pod -n <release-namespace> <admin-server-pod>
+kubectl logs -n <release-namespace> <admin-server-pod> --previous
+```
+
+Look for an image that can't be pulled, a volume that can't attach, or a configuration error in the log. See [Troubleshoot installation](/enterprise/troubleshooting/install).
+
+## FalkorDBAdminServerReplicasUnavailable
+
+The Admin Server's Deployment has a pod that isn't available. Expect it briefly during an upgrade. Otherwise, follow [FalkorDBAdminServerDown](#falkordbadminserverdown).
+
+## FalkorDBAdminServerMetricsDown
+
+Prometheus isn't collecting the Admin Server's metrics. The deployment, backup and license alerts can't fire until it does.
+
+```bash
+kubectl get podmonitors.monitoring.coreos.com -n <release-namespace> --show-labels
+kubectl get prometheuses.monitoring.coreos.com -A -o yaml | grep -A6 -i podMonitor
+```
+
+1. If the Admin Server is down, fix that first.
+2. Compare the labels of the PodMonitor with your Prometheus `podMonitorSelector`. Set the missing ones in `podMonitor.additionalLabels`.
+3. With `networkPolicy.enabled=true`, set `networkPolicy.monitoringNamespace` to the namespace Prometheus runs in.
+4. A `401` on the Prometheus **Targets** page means the `/metrics` credentials don't match. See [Protecting the Admin Server metrics endpoint](/enterprise/operations/monitoring#protecting-the-admin-server-metrics-endpoint).
+
+## FalkorDBAdminServerCollectionFailing
+
+The Admin Server answers, but can't read something it reports on. The `collector` label says what, for example `backups` or `pods_by_cluster`.
+
+```bash
+kubectl logs -n <release-namespace> deploy/<admin-server> --since=30m | grep -i metrics
+```
+
+The usual causes are an unreachable Kubernetes API or missing permissions.
+
+## FalkorDBAdminServerErrors
+
+More than 5% of the Admin Server's requests fail with a 5xx error.
+
+```bash
+kubectl logs -n <release-namespace> deploy/<admin-server> --since=30m
+```
+
+Find the failing route with `sum by (route) (rate(falkordb_http_requests_total{status_class="5xx"}[10m]))`, then look for its errors in the log.
+
+## FalkorDBLicenseExpiring
+
+The license expires in less than 30 days, or the trial in less than 7. Ask for a renewal now, and activate it when it arrives. See [Troubleshoot licensing](/enterprise/troubleshooting/licensing).
+
+## FalkorDBLicenseExpiryCritical
+
+The license has expired, or expires in less than 7 days. Databases keep running, but the Admin Server refuses most changes without a valid license. See [Licensing](/enterprise/licensing).
+
+## FalkorDBDeploymentDown
+
+No node of the deployment is ready, so clients can't use it.
+
+```bash
+kubectl get pods -n <namespace> -l app.kubernetes.io/instance=<deployment> -o wide
+kubectl get events -n <namespace> --sort-by=.lastTimestamp | tail -30
+```
+
+Look for pods that can't be scheduled, volumes that can't attach, and failing probes. See [Troubleshoot deployments](/enterprise/troubleshooting/deployments).
+
+## FalkorDBNodesNotReady
+
+The deployment has fewer ready nodes than configured. It may still serve, but another failure can take it down. The `component` label says whether data nodes or Sentinels are missing.
+
+```bash
+kubectl get pods -n <namespace> -l app.kubernetes.io/instance=<deployment> -o wide
+kubectl describe pod -n <namespace> <pod>
+```
+
+A `Pending` pod usually has no Kubernetes node with enough memory, or a volume tied to a zone that is gone. A replica that is loading or syncing a large dataset becomes ready by itself.
+
+## FalkorDBSentinelQuorumLost
+
+Too few Sentinels are ready to elect a new primary: that takes a majority of them, and at least 2. The deployment serves, but if its primary fails, no replica takes over.
+
+```bash
+kubectl get pods -n <namespace> -l apps.kubeblocks.io/component-name=falkordb-sent,app.kubernetes.io/instance=<deployment> -o wide
+```
+
+Bring the Sentinels back before you do maintenance on the primary's Kubernetes node. A deployment configured with one Sentinel always raises this alert, because it can't fail over: give it 3.
+
+## FalkorDBNotScraped
+
+Prometheus has no scrape target for the deployment, so its replication, memory and persistence alerts can't fire.
+
+```bash
+kubectl get podmonitors.monitoring.coreos.com -n <release-namespace> --show-labels
+kubectl get pods -n <namespace> -l app.kubernetes.io/instance=<deployment> -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[*].name}{"\n"}{end}'
+```
+
+If every deployment alerts, Prometheus doesn't select the FalkorDB PodMonitor: check its labels as in [FalkorDBAdminServerMetricsDown](#falkordbadminservermetricsdown). If one does, check that its pods exist and have a `metrics` container, and that your Prometheus may watch its namespace.
+
+## FalkorDBBackupStuck
+
+A backup's pod hasn't been scheduled for 30 minutes. It never finishes, and blocks later backups. The alert names the backup and its deployment.
+
+```bash
+kubectl describe backups.dataprotection.kubeblocks.io -n <namespace> <backup>
+```
+
+The deployment's **Backups** tab shows the stuck backup and why. Delete it once the cause is fixed. See [Troubleshoot backups](/enterprise/troubleshooting/backups).
+
+## FalkorDBBackupOverdue
+
+A backup schedule hasn't completed a backup for more than one and a half times its longest interval, plus an hour. You may not be able to restore recent data. It also fires for a schedule that you turn back on after a long time, until its next backup completes.
+
+```bash
+kubectl get backupschedules.dataprotection.kubeblocks.io -n <namespace>
+kubectl get cronjobs -n <namespace>
+kubectl get backups.dataprotection.kubeblocks.io -n <namespace>
+```
+
+Take a manual backup first. Then find out whether backups fail, are stuck, or never start. See [Troubleshoot backups](/enterprise/troubleshooting/backups). AOF schedules don't raise this alert, because their backup is continuous.
+
+## FalkorDBMetricsDown
+
+Prometheus knows the pod but can't scrape it: the pod is down, or its `metrics` container isn't answering.
+
+```bash
+kubectl get pod -n <namespace> <pod>
+kubectl logs -n <namespace> <pod> -c metrics
+```
+
+## FalkorDBNodeDown
+
+The pod runs, but the exporter can't reach FalkorDB in it.
+
+```bash
+kubectl describe pod -n <namespace> <pod>
+kubectl logs -n <namespace> <pod> --all-containers --tail 100
+```
+
+FalkorDB may be loading a large dataset, hanging, or crashing. See [Troubleshoot deployments](/enterprise/troubleshooting/deployments).
+
+## FalkorDBShardedClusterFailed
+
+The node reports `cluster_state:fail`: some hash slots have no primary, so part of the data can't be reached.
+
+```bash
+kubectl get pods -n <namespace> -l app.kubernetes.io/instance=<deployment> -L kubeblocks.io/role,apps.kubeblocks.io/shard-name
+```
+
+Find the shard without a ready primary, and bring one of its nodes back. If every shard has one, check the network between the nodes.
+
+## FalkorDBReplicaLinkDown
+
+The replica isn't receiving changes from its primary, so its data is getting old and it is a poor failover candidate.
+
+```bash
+kubectl logs -n <namespace> <pod> --all-containers --tail 100
+```
+
+Check that the primary is up and that the network allows traffic between the nodes. A replica that keeps restarting a full sync may need more memory or disk.
+
+## FalkorDBMemoryNearLimit
+
+Used memory is above 90% of `maxmemory` by default. By default, only keys with an expiry are evicted at the limit. Without any, writes fail.
+
+Give the deployment more memory, or remove graphs you don't need. See [Scaling](/enterprise/operations/scaling).
+
+## FalkorDBMemoryCritical
+
+Used memory is above 95% of `maxmemory` by default. Act now, as in [FalkorDBMemoryNearLimit](#falkordbmemorynearlimit).
+
+## FalkorDBPersistenceFailing
+
+The last snapshot (`BGSAVE`) failed, so snapshots and `datafile` backups may be stale.
+
+```bash
+kubectl logs -n <namespace> <pod> --all-containers --tail 200 | grep -i -E 'save|fork|disk'
+```
+
+The usual causes are a full volume, or too little memory to fork.
+
+## FalkorDBAofWriteFailing
+
+FalkorDB can't write its append-only file, and refuses writes until it can.
+
+```bash
+kubectl exec -n <namespace> <pod> -- df -h /data
+```
+
+The usual cause is a full volume. Expand it: see [Scaling](/enterprise/operations/scaling).
+
+## FalkorDBNodeRestarting
+
+A container of the node restarted more than twice in 30 minutes.
+
+```bash
+kubectl logs -n <namespace> <pod> -c <container> --previous
+kubectl describe pod -n <namespace> <pod>
+```
+
+The last state in `describe` gives the exit reason. For `OOMKilled`, see the next alert.
+
+## FalkorDBNodeOOMKilled
+
+Kubernetes killed a container for exceeding its memory limit. `maxmemory` doesn't cover everything: large queries, forks for snapshots, and replication buffers use memory on top of it.
+
+Give the deployment more memory, or limit what one query may use with `QUERY_MEM_CAPACITY`. See [Parameters](/enterprise/operations/parameters).
+
+## FalkorDBVolumeNearlyFull
+
+A data volume has less than 15% free by default. When it is full, FalkorDB can't persist data and refuses writes.
+
+```bash
+kubectl get pvc -n <namespace>
+```
+
+Expand the volume. See [Scaling](/enterprise/operations/scaling).
+
+## FalkorDBBackupFailed
+
+A backup Job failed. The alert stays until its Job is gone, which happens when you delete the backup.
+
+```bash
+kubectl logs -n <namespace> job/<job>
+```
+
+See [Troubleshoot backups](/enterprise/troubleshooting/backups).

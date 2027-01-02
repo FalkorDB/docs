@@ -1,0 +1,224 @@
+---
+title: "Monitor FalkorDB with Prometheus, Grafana, and Admin UI metrics"
+sidebarTitle: "Monitoring & Grafana"
+description: "View logs, live metrics, and optional Grafana dashboards."
+icon: "chart-line"
+---
+
+## Admin UI logs
+
+1. Open **Deployments**.
+2. Open the target deployment.
+3. Go to **Logs**.
+4. Select a pod.
+5. Use **Reconnect** to restart the stream or **Export** to download the captured output as `<pod-name>-logs.txt`.
+
+The Logs tab streams pod logs in real time. If the stream disconnects, existing captured logs remain visible and the status badge changes to disconnected.
+
+## Admin UI metrics
+
+1. Open the target deployment.
+2. Go to **Metrics**.
+3. Select a non-Sentinel pod.
+4. Use **Reconnect** to restart the live metrics stream.
+
+The Metrics tab builds live charts from pod metric snapshots. Current panels include CPU, memory, clients, network I/O, command rates, command latency, graph command latency, graph command rates, DB keys, and uptime.
+
+Charts and stats show the selected pod, except **Graph count**, which covers the whole deployment. On a sharded deployment each shard holds different graphs, so Graph count adds up one figure per shard, read from the shard's primary. Replicas hold the same graphs as their primary and are not counted again.
+
+## Grafana link in the UI
+
+The **Open in Grafana** button appears only when `settings.ui.grafana_url` is configured.
+
+1. Open **System Settings**.
+2. Open the UI/settings section.
+3. Set the Grafana URL.
+4. Save settings.
+5. Return to deployment **Metrics** and select **Open in Grafana**.
+
+When opening Grafana, the UI appends:
+
+- `var-namespace=<namespace>`
+- `var-pod=<selected-pod>`
+- `var-pod_scope=<selected-pod>`
+
+## Helm observability resources
+
+The chart has these optional observability toggles:
+
+| Value | Default | Effect |
+| --- | --- | --- |
+| `podMonitor.enabled` | `false` | Creates PodMonitor resources. |
+| `alertRules.enabled` | `false` | Creates PrometheusRule resources for Admin Server and database alerts. |
+| `grafanaDashboards.enabled` | `false` | Creates GrafanaDashboard resources from configured dashboard JSON. |
+
+When `podMonitor.enabled=true`, the chart creates:
+
+- An Admin Server PodMonitor that scrapes `/metrics` on the `http` port.
+- A FalkorDB PodMonitor when the FalkorDB addon is enabled. It selects KubeBlocks-managed non-Sentinel pods and scrapes `/metrics` on `http-metrics` and `graph-metrics`.
+
+`PodMonitor` and `PrometheusRule` require Prometheus Operator CRDs. `GrafanaDashboard` requires the Grafana Operator CRD.
+
+Prometheus only reads PodMonitors and PrometheusRules whose labels match its selectors. Set the labels yours selects on, for both PodMonitors and the rules:
+
+```yaml
+podMonitor:
+  enabled: true
+  additionalLabels:
+    release: kube-prometheus-stack
+alertRules:
+  enabled: true
+  additionalLabels:
+    release: kube-prometheus-stack
+```
+
+## Database alerts
+
+With `alertRules.enabled=true`, the chart creates the alerts below. Enable `podMonitor.enabled` with it in production: most alerts read metrics that it collects. [Respond to alerts](/enterprise/troubleshooting/alerts) says what to do about each one, and every alert links to it in `runbook_url`.
+
+Deployments, from what the Admin Server knows each one should have. These still fire when a pod is gone completely:
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `FalkorDBDeploymentDown` | critical | No node of a deployment is ready. |
+| `FalkorDBNodesNotReady` | warning | A deployment has fewer ready nodes or Sentinels than configured. |
+| `FalkorDBSentinelQuorumLost` | critical | Fewer than a majority of the Sentinels, or fewer than 2, are ready, so failover can't happen. |
+| `FalkorDBNotScraped` | warning | A deployment runs the exporter, but Prometheus has had no scrape target for it for 15 minutes. |
+| `FalkorDBBackupStuck` | warning | A backup's pod can't be scheduled. |
+| `FalkorDBBackupOverdue` | critical | A schedule's last completed backup is older than one and a half times its longest interval, plus an hour. The Admin Server remembers it after the backup expires. |
+
+A deployment that is stopped raises none of them.
+
+Database nodes:
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `FalkorDBMetricsDown` | critical | Prometheus can't scrape a FalkorDB pod. |
+| `FalkorDBNodeDown` | critical | The exporter can't reach FalkorDB in its pod. |
+| `FalkorDBShardedClusterFailed` | critical | A sharded deployment reports `cluster_state:fail` for `alertRules.databaseRules.shardedFailureFor` (default `1m`), so some hash slots aren't served. |
+| `FalkorDBReplicaLinkDown` | critical | A replica isn't replicating from its primary. |
+| `FalkorDBMemoryNearLimit` | warning | Used memory is above `alertRules.databaseRules.memoryUsedRatio` (default `0.9`) of `maxmemory`. |
+| `FalkorDBMemoryCritical` | critical | Used memory is above `alertRules.databaseRules.memoryCriticalRatio` (default `0.95`) of `maxmemory`. |
+| `FalkorDBPersistenceFailing` | warning | The last `BGSAVE` failed, so snapshots and `datafile` backups may be stale. |
+| `FalkorDBAofWriteFailing` | critical | The last append-only file write failed, so FalkorDB refuses writes. |
+| `FalkorDBNodeRestarting` | warning | A container of a FalkorDB pod restarted more than twice in 30 minutes. |
+| `FalkorDBNodeOOMKilled` | critical | A container of a FalkorDB pod was killed for exceeding its memory limit. |
+| `FalkorDBVolumeNearlyFull` | warning | A data volume has less than `alertRules.databaseRules.volumeFreeRatio` (default `0.15`) free. |
+| `FalkorDBBackupFailed` | warning | A KubeBlocks backup Job failed. |
+
+Most alerts wait `alertRules.databaseRules.for` (default `5m`) before firing. The volume alert reads the kubelet series `kubelet_volume_stats_*`, and the restart and failed-backup alerts read kube-state-metrics; kube-prometheus-stack collects both by default. Turn all of these alerts off with `alertRules.databaseRules.enabled=false`.
+
+A deployment that runs without the metrics exporter has only the deployment, volume and backup alerts.
+
+## Admin Server and license alerts
+
+Turn these off with `alertRules.defaultRules.enabled=false`.
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `FalkorDBAdminServerDown` | critical | The Admin Server has no available pod. |
+| `FalkorDBAdminServerReplicasUnavailable` | warning | An Admin Server pod is unavailable. |
+| `FalkorDBAdminServerMetricsDown` | critical | Prometheus doesn't collect the Admin Server's metrics, for example because it doesn't select the PodMonitor. |
+| `FalkorDBAdminServerCollectionFailing` | warning | The Admin Server can't read some of what it reports. |
+| `FalkorDBAdminServerErrors` | warning | More than 5% of Admin Server requests fail with a 5xx error. |
+| `FalkorDBLicenseExpiring` | warning | The license expires in less than 30 days, or a trial in less than 7. |
+| `FalkorDBLicenseExpiryCritical` | critical | The license has expired, or expires in less than 7 days. |
+
+## Route alerts
+
+Alertmanager decides who hears about an alert. This example pages for critical FalkorDB alerts, sends warnings to chat, and holds back a deployment's warnings while it has a critical alert. Replace the receivers with your own:
+
+```yaml
+route:
+  receiver: chat
+  group_by: [alertname, namespace, database]
+  routes:
+    - matchers: ['alertname = Watchdog']
+      receiver: heartbeat
+      repeat_interval: 5m
+    - matchers: ['alertname =~ "FalkorDB.+"', 'severity = critical']
+      receiver: pager
+    - matchers: ['alertname =~ "FalkorDB.+"']
+      receiver: chat
+inhibit_rules:
+  - source_matchers: ['alertname =~ "FalkorDB.+"', 'severity = critical', 'database != ""']
+    target_matchers: ['alertname =~ "FalkorDB.+"', 'severity = warning']
+    equal: [namespace, database]
+receivers:
+  - name: pager
+    pagerduty_configs:
+      - routing_key_file: /etc/alertmanager/secrets/pagerduty/key
+  - name: chat
+    slack_configs:
+      - api_url_file: /etc/alertmanager/secrets/slack/url
+        channel: '#falkordb-alerts'
+  - name: heartbeat
+    webhook_configs:
+      - url: https://heartbeat.example.com/falkordb
+```
+
+`Watchdog` is an alert from kube-prometheus-stack that always fires. Send it to a service that notifies you when it stops arriving: that is how you learn that Prometheus or Alertmanager itself is down.
+
+## Protecting the Admin Server metrics endpoint
+
+`/metrics` is served on the same port as the API but outside the authenticated `/api` prefix, so by default anything that can reach the pod can read it. The metrics name your deployments, their namespaces, their backup schedules and any stuck backup. The chart's ingress doesn't route `/metrics`, but other pods in the Kubernetes cluster can reach it unless a network policy stops them. Set HTTP Basic credentials to close that:
+
+```yaml
+adminServer:
+  metrics:
+    basicAuth:
+      username: prometheus
+      password: a-strong-password
+```
+
+The chart then creates a Secret named `<release>-falkordb-enterprise-admin-server-metrics`, wires it into the Admin Server, and adds a matching `basicAuth` block to the Admin Server PodMonitor, so `podMonitor.enabled=true` keeps scraping without further changes. Any scraper you configure yourself must send the same credentials, or it will get `401`.
+
+To keep the credentials out of Helm values, create the Secret yourself with `username` and `password` keys and reference it:
+
+```yaml
+adminServer:
+  metrics:
+    basicAuth:
+      existingSecret: falkordb-metrics-credentials
+```
+
+The Admin Server refuses to start if only one of the username and password is set, so a partial configuration cannot silently leave the endpoint open.
+
+## Example values
+
+```yaml
+podMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+
+alertRules:
+  enabled: true
+  defaultRules:
+    enabled: true
+  databaseRules:
+    enabled: true
+
+grafanaDashboards:
+  enabled: true
+  dashboards:
+    - name: falkordb-enterprise
+      folder: FalkorDB
+      json: |
+        { "title": "FalkorDB Enterprise" }
+```
+
+Use a real Grafana dashboard JSON for production. The chart requires each configured dashboard to include `name` and `json`.
+
+## Validate
+
+```bash
+kubectl get podmonitors.monitoring.coreos.com -A
+kubectl get prometheusrules.monitoring.coreos.com -A
+kubectl get grafanadashboards.grafana.integreatly.org -A
+kubectl get pods -n <namespace>
+```
+
+On the Prometheus **Targets** page, check that both PodMonitors are listed and every FalkorDB pod is up.
+
+In the Admin UI, verify **Logs**, **Metrics**, and **Open in Grafana** from a deployment details page.

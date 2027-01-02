@@ -1,0 +1,49 @@
+---
+title: "Migration guide: upgrade FalkorDB Enterprise 1.0.x to 1.0.4"
+sidebarTitle: "1.0.x to 1.0.4"
+description: "Check sign-in and role assignment before upgrading a 1.0.x installation to 1.0.4."
+icon: "right-left"
+---
+
+1.0.4 closes several gaps in sign-in and role assignment found in a security
+review. Deployments and data are unchanged, and no API endpoint is added or
+removed, but some sign-ins and requests that worked before are now refused.
+Each of the changes below can lock someone out or lower their role after the
+upgrade, so check them first.
+
+| | Before | After |
+| --- | --- | --- |
+| Admin account still on the published default password (charts up to 1.0.0-beta.3) | Signs in, then must change the password | Refused with `403`; reset the password from Kubernetes, see [Reset the admin password](/enterprise/operations/reset-admin-password) |
+| OAuth sign-in whose email matches a local account | Signs into the local account | Refused |
+| OAuth account already in use | Matched by email | Matched by the provider's user ID; bound on the first sign-in after the upgrade |
+| Google account with an unverified email | Signs in | Refused |
+| Microsoft Entra ID (Azure AD) `mail` claim outside the user's UPN domain, multi-tenant app | Signs in | Refused |
+| OAuth group not in your group mappings, name contains "admin" or "operator" | `admin` or `operator` | `viewer` |
+| **Role Attribute Path** set in the OAuth settings | Ignored; the role came from group mappings | Applied: a known role from the claim takes precedence over group mappings, and a role that can't be saved refuses the sign-in. With **Strict Role Attribute Matching** on, a missing or unknown role also refuses it; strict matching has no effect without a path |
+| **Local Users** turned off in Settings | Password sign-in still worked | Password sign-in refused |
+| Viewer downloads a support package | Allowed | Refused; needs `admin:update` |
+| Custom role with `users:update` resets an admin's password | Allowed | Needs `rbac:update` too |
+| A page served from another origin sends changes with the session cookie | Accepted | Refused with `403`; add the origin to `adminServer.env.corsOrigin` |
+
+## Before upgrading
+
+1. Sign in as each admin account. If any still uses the default password,
+   reset it as described in [Reset the admin password](/enterprise/operations/reset-admin-password).
+2. If someone has both a local account and an OAuth account with the same
+   email, decide which one they keep and delete the other.
+3. If you rely on OAuth group names rather than explicit group mappings to
+   make people admins, add an exact mapping for each admin group.
+4. If **Role Attribute Path** is set in the OAuth settings, check that the
+   claim it names gives each admin the `admin` role: from 1.0.4 that claim
+   takes precedence over group mappings. With **Strict Role Attribute
+   Matching** on, anyone whose token has no known role at that path is
+   refused. See [Microsoft Entra ID (Azure AD)](/enterprise/authentication/azure-ad-oauth)
+   or [Google](/enterprise/authentication/google-oauth).
+5. If you turned off **Local Users**, make sure at least one admin signs in
+   with OAuth.
+6. If you serve the Admin UI from an origin other than its public URL, add
+   that origin to `adminServer.env.corsOrigin`. See [Security](/enterprise/security).
+
+## Upgrade
+
+Upgrade with `install.sh` as usual. See [Upgrade FalkorDB Enterprise](/enterprise/upgrades/enterprise).

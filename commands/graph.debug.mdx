@@ -1,0 +1,53 @@
+---
+title: "GRAPH.DEBUG: Diagnostic Counters for FalkorDB"
+sidebarTitle: "GRAPH.DEBUG"
+description: "Read and reset the MVCC counters with GRAPH.DEBUG MVCC_STATS, to see whether writes run beside reads, lock the graph, or are executed again."
+---
+
+`GRAPH.DEBUG` runs diagnostic subcommands. Its output is meant for troubleshooting and may change between versions.
+
+## `MVCC_STATS`
+
+```text
+GRAPH.DEBUG MVCC_STATS [RESET]
+```
+
+Returns counters that show how writes have run under [MVCC](/design/mvcc) since the server started, or since the last `RESET`. The reply is a flat array of counter names and values. The counters cover the whole server, not a single graph, and are not replicated.
+
+`RESET` sets every counter to zero and replies `OK`.
+
+Available in FalkorDB 6.4 and later.
+
+### Example
+
+```bash
+redis-cli GRAPH.DEBUG MVCC_STATS
+```
+
+```text
+ 1) "stale_rerun"
+ 2) (integer) 0
+ 3) "stale_rerun_as_writer"
+ 4) (integer) 0
+ 5) "locked_escalation"
+ 6) (integer) 3
+ 7) "concurrent_writer"
+ 8) (integer) 5
+ 9) "concurrent_publish"
+10) (integer) 5
+...
+```
+
+### Counters
+
+| Counter | Description |
+| :--- | :--- |
+| `concurrent_writer` | Writes that ran beside reads, without locking the graph. On a graph with no Fulltext or Vector index, this should be most writes. |
+| `concurrent_publish` | Writes that ran beside reads and were applied. |
+| `concurrent_publish_refused` | Writes that ran beside reads but could not be applied, because another write was applied first. Each one is executed again. |
+| `locked_escalation` | Writes that locked the graph. A high value usually means the graph has a Fulltext or Vector index (see [When a write locks the graph](/design/mvcc#when-a-write-locks-the-graph)). |
+| `stale_rerun` | Writes that were executed again because another write was applied first. |
+| `stale_rerun_as_writer` | Writes that locked the graph after three discarded executions, or after one that took 10 ms or longer. |
+| `building_index_plan` | Queries that scanned instead of using a Range index, because the index was still being built. It stops growing once the index is `OPERATIONAL`. |
+
+The remaining counters (`batch_*` and `building_index_scan`) describe background index builds and are useful mainly when reporting a bug.
